@@ -4,7 +4,9 @@ services:
     container_name: jellyfin-audio
     restart: unless-stopped
     ports:
-      - "8096:8096"
+      - "127.0.0.1:8096:8096"
+      - "100.107.4.120:8096:8096"
+      - "192.168.178.65:8096:8096"
     volumes:
       - ./data/jellyfin/config:/config
       - ./data/jellyfin/cache:/cache
@@ -24,7 +26,7 @@ services:
     container_name: jellyfin-spotify-app
     restart: unless-stopped
     ports:
-      - "5050:5050"
+      - "127.0.0.1:5050:5050"
     volumes:
       - ./data:/app/data
       - ./music:/app/music
