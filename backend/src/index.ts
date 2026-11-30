@@ -1240,9 +1240,23 @@ server.get('/api/stream/:trackId', { config: { compress: false } }, async (req: 
     const inFlight = getInFlightTranscodeJob(trackId, stat.mtimeMs, quality, format);
 
     if (rangeStart > 0 || isSmallProbeRange || inFlight) {
-      const completedPath = inFlight
-        ? await inFlight.promise
-        : await ensureTranscodedFile(trackId, filePath, stat.mtimeMs, quality, format, 'live');
+      let completedPath: string | null = null;
+      if (inFlight && rangeStart === 0 && !isSmallProbeRange) {
+        // Avoid stalling a reconnect / initial play for up to 60s with 0 bytes if an in-flight
+        // live transcode is still encoding: wait briefly, then fall back to instant direct MP3.
+        let waitTimer: NodeJS.Timeout | null = null;
+        completedPath = await Promise.race([
+          inFlight.promise,
+          new Promise<null>((resolve) => {
+            waitTimer = setTimeout(() => resolve(null), 6000);
+          }),
+        ]);
+        if (waitTimer) clearTimeout(waitTimer);
+      } else {
+        completedPath = inFlight
+          ? await inFlight.promise
+          : await ensureTranscodedFile(trackId, filePath, stat.mtimeMs, quality, format, 'live');
+      }
       if (completedPath) {
         try {
           const cStat = await fs.promises.stat(completedPath);

@@ -514,7 +514,7 @@ let transitionBridgeUrl: string | null = null;
 let isTransitionBridgeActive = false;
 let transitionBridgeSafetyTimer: any = null;
 let transitionBridgeStopTimer: any = null;
-const TRANSITION_BRIDGE_MAX_MS = 45000;
+const TRANSITION_BRIDGE_MAX_MS = 90000;
 
 function getTransitionBridgeUrl(): string | null {
   if (transitionBridgeUrl) return transitionBridgeUrl;
@@ -561,7 +561,20 @@ function startTransitionBridge(reason: string) {
     clearTimeout(transitionBridgeStopTimer);
     transitionBridgeStopTimer = null;
   }
-  if (isTransitionBridgeActive && !transitionBridgeAudio.paused) return;
+  const armSafetyTimer = () => {
+    if (transitionBridgeSafetyTimer) clearTimeout(transitionBridgeSafetyTimer);
+    transitionBridgeSafetyTimer = setTimeout(() => {
+      transitionBridgeSafetyTimer = null;
+      diag('[bridge] safety timeout reached');
+      stopTransitionBridge('safety-timeout', true);
+    }, TRANSITION_BRIDGE_MAX_MS);
+  };
+
+  if (isTransitionBridgeActive && !transitionBridgeAudio.paused) {
+    // Extend safety timeout when a new transition / recovery starts while the bridge is already live
+    armSafetyTimer();
+    return;
+  }
   const url = getTransitionBridgeUrl();
   if (!url) return;
 
@@ -582,12 +595,7 @@ function startTransitionBridge(reason: string) {
     isTransitionBridgeActive = false;
   }
 
-  if (transitionBridgeSafetyTimer) clearTimeout(transitionBridgeSafetyTimer);
-  transitionBridgeSafetyTimer = setTimeout(() => {
-    transitionBridgeSafetyTimer = null;
-    diag('[bridge] safety timeout reached');
-    stopTransitionBridge('safety-timeout', true);
-  }, TRANSITION_BRIDGE_MAX_MS);
+  armSafetyTimer();
 }
 
 function stopTransitionBridge(reason: string, immediate = false) {
@@ -660,11 +668,62 @@ let isCheckingAudioCtxAlive = false;
 let wasFrozenSinceLastPlay = false;
 let wasPausedBeforeFreeze = false;
 let blockUnsolicitedPostFreezePlayUntil = 0;
+let suppressGuardPauseLogUntil = 0;
+let lastUnsolicitedBlockDiagAt = 0;
 let isBouncingAudioCtx = false;
 
 function clearPostFreezeAutoPlayBlock() {
   wasPausedBeforeFreeze = false;
   blockUnsolicitedPostFreezePlayUntil = 0;
+  suppressGuardPauseLogUntil = 0;
+}
+
+function getUnsolicitedPlayBlockReason(): 'freeze-guard' | 'focus-guard' | null {
+  const now = Date.now();
+  if (wasPausedBeforeFreeze) {
+    if (now < blockUnsolicitedPostFreezePlayUntil) {
+      return 'freeze-guard';
+    }
+    wasPausedBeforeFreeze = false;
+    blockUnsolicitedPostFreezePlayUntil = 0;
+  }
+  if (
+    typeof document !== 'undefined' &&
+    document.hidden &&
+    isUserInitiatedPause &&
+    !isTransitioningTrack &&
+    !isRecoveringStream &&
+    !isInternalSrcChange
+  ) {
+    return 'focus-guard';
+  }
+  return null;
+}
+
+function enforceUnsolicitedPlayBlock(reason: 'freeze-guard' | 'focus-guard') {
+  // Keep freeze-guard active for the full post-freeze window (cleared only by explicit user play/resume
+  // or window expiry) so duplicate Chromium resume events cannot slip through or spam pause logs.
+  isUserInitiatedPause = true;
+  const now = Date.now();
+  suppressGuardPauseLogUntil = now + 600;
+  if (now - lastUnsolicitedBlockDiagAt > 300) {
+    lastUnsolicitedBlockDiagAt = now;
+    const msg =
+      reason === 'freeze-guard'
+        ? `[freeze-guard] blocked unsolicited post-freeze auto-play at ${(audio.currentTime || 0).toFixed(1)}s`
+        : `[focus-guard] blocked unsolicited background auto-play at ${(audio.currentTime || 0).toFixed(1)}s`;
+    diag(msg, true);
+  }
+  try {
+    audio.pause();
+  } catch (_) {}
+  stopPlaybackWatchdog();
+  deactivateSilentAnchor();
+  usePlayerStore.setState({ isPlaying: false, isBuffering: false });
+  if ('mediaSession' in navigator) {
+    navigator.mediaSession.playbackState = 'paused';
+  }
+  updateMediaPositionState();
 }
 
 async function ensureWebAudioOutputAlive(reason: string): Promise<void> {
@@ -1293,8 +1352,10 @@ function startPlaybackForTrack(track: Track, startTime = 0, autoPlay = true) {
 
   // Ensure WebAudio C++-thread keep-alive is running BEFORE mutating audio.src
   // so Chromium keeps the renderer audible and at high importance during track handover.
+  lastBufferProgressWallTime = Date.now();
   if (autoPlay) {
     clearPostFreezeAutoPlayBlock();
+    isUserInitiatedPause = false;
     wasFrozenSinceLastPlay = false;
     activateSilentAnchor();
     // Hold the Android MediaSession / media notification while audio.src is swapped in background
@@ -1928,21 +1989,9 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
   };
 
   audio.onplay = () => {
-    if (wasPausedBeforeFreeze && Date.now() < blockUnsolicitedPostFreezePlayUntil) {
-      wasPausedBeforeFreeze = false;
-      blockUnsolicitedPostFreezePlayUntil = 0;
-      isUserInitiatedPause = true;
-      diag(`[freeze-guard] blocked unsolicited post-freeze auto-play at ${(audio.currentTime || 0).toFixed(1)}s`, true);
-      try {
-        audio.pause();
-      } catch (_) {}
-      stopPlaybackWatchdog();
-      deactivateSilentAnchor();
-      set({ isPlaying: false, isBuffering: false });
-      if ('mediaSession' in navigator) {
-        navigator.mediaSession.playbackState = 'paused';
-      }
-      updateMediaPositionState();
+    const blockReason = getUnsolicitedPlayBlockReason();
+    if (blockReason) {
+      enforceUnsolicitedPlayBlock(blockReason);
       return;
     }
     clearInterruptionRetries();
@@ -1966,6 +2015,9 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
   audio.onpause = () => {
     // 1. Ignore synthetic pause events fired asynchronously by HTMLMediaElement when changing audio.src or recovering stream
     if (isInternalSrcChange || isRecoveringStream || isTransitioningTrack || !audio.paused) {
+      return;
+    }
+    if (Date.now() < suppressGuardPauseLogUntil && !get().isPlaying && isUserInitiatedPause) {
       return;
     }
 
@@ -2105,21 +2157,9 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
   };
 
   audio.onplaying = () => {
-    if (wasPausedBeforeFreeze && Date.now() < blockUnsolicitedPostFreezePlayUntil) {
-      wasPausedBeforeFreeze = false;
-      blockUnsolicitedPostFreezePlayUntil = 0;
-      isUserInitiatedPause = true;
-      diag(`[freeze-guard] blocked unsolicited post-freeze auto-play at ${(audio.currentTime || 0).toFixed(1)}s`, true);
-      try {
-        audio.pause();
-      } catch (_) {}
-      stopPlaybackWatchdog();
-      deactivateSilentAnchor();
-      set({ isPlaying: false, isBuffering: false });
-      if ('mediaSession' in navigator) {
-        navigator.mediaSession.playbackState = 'paused';
-      }
-      updateMediaPositionState();
+    const blockReason = getUnsolicitedPlayBlockReason();
+    if (blockReason) {
+      enforceUnsolicitedPlayBlock(blockReason);
       return;
     }
     if (audio.paused) return;
@@ -2167,18 +2207,23 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
     if (get().isPlaying && 'mediaSession' in navigator) {
       navigator.mediaSession.playbackState = 'playing';
     }
-    // WAN buffer resilience: give connection up to 14s and avoid resetting if buffer is actively arriving
+    // WAN buffer resilience: give initial uncached/live-transcode load up to 25s (14s mid-track)
+    // and avoid resetting if buffer is actively arriving or recovery is already running.
     if (waitingTimeout) clearTimeout(waitingTimeout);
+    const isInitialLoad = audio.readyState === 0 && (audio.currentTime || 0) < 0.5;
+    const waitMs = isInitialLoad ? 25000 : 14000;
+    const minIdleMs = isInitialLoad ? 20000 : 10000;
     waitingTimeout = setTimeout(() => {
       if (
         get().isPlaying &&
+        !isRecoveringStream &&
         audio.readyState < 3 &&
-        Date.now() - lastBufferProgressWallTime > 10000
+        Date.now() - lastBufferProgressWallTime > minIdleMs
       ) {
-        console.warn('[Audio Waiting]: Stalled waiting for buffer for >14s, reconnecting stream...');
+        console.warn(`[Audio Waiting]: Stalled waiting for buffer for >${Math.round(waitMs / 1000)}s, reconnecting stream...`);
         recoverAudioStream(audio.currentTime || get().currentTime, true);
       }
-    }, 14000);
+    }, waitMs);
   };
 
   audio.onstalled = () => {
@@ -2187,12 +2232,14 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
     }
     if (!get().isPlaying) return;
     if (stallTimeout) clearTimeout(stallTimeout);
+    const isInitialLoad = audio.readyState === 0 && (audio.currentTime || 0) < 0.5;
+    const stallMs = isInitialLoad ? 25000 : 15000;
     stallTimeout = setTimeout(() => {
-      if (get().isPlaying && audio.readyState < 3) {
-        console.warn('[Audio Stalled]: Stream stalled for >15s, reconnecting stream...');
+      if (get().isPlaying && !isRecoveringStream && audio.readyState < 3) {
+        console.warn(`[Audio Stalled]: Stream stalled for >${Math.round(stallMs / 1000)}s, reconnecting stream...`);
         recoverAudioStream(audio.currentTime || get().currentTime, true);
       }
-    }, 15000);
+    }, stallMs);
   };
 
   audio.onprogress = () => {
