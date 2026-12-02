@@ -45,7 +45,8 @@ COPY --from=backend-builder /app/backend/dist ./dist
 COPY --from=frontend-builder /app/frontend/dist ./public
 
 # Ensure storage directories exist
-RUN mkdir -p /app/data /app/music
+RUN mkdir -p /app/data /app/music && chown -R node:node /app
+USER node
 
 EXPOSE 5050
 
