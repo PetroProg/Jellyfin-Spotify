@@ -1237,26 +1237,19 @@ server.get('/api/stream/:trackId', { config: { compress: false } }, async (req: 
     const rangeStart = midTrackMatch ? parseInt(midTrackMatch[1], 10) : 0;
     const finiteProbeMatch = range.match(/^bytes=0-(\d+)$/);
     const isSmallProbeRange = Boolean(finiteProbeMatch && parseInt(finiteProbeMatch[1], 10) < 65536);
-    const inFlight = getInFlightTranscodeJob(trackId, stat.mtimeMs, quality, format);
 
-    if (rangeStart > 0 || isSmallProbeRange || inFlight) {
-      let completedPath: string | null = null;
-      if (inFlight && rangeStart === 0 && !isSmallProbeRange) {
-        // Avoid stalling a reconnect / initial play for up to 60s with 0 bytes if an in-flight
-        // live transcode is still encoding: wait briefly, then fall back to instant direct MP3.
-        let waitTimer: NodeJS.Timeout | null = null;
-        completedPath = await Promise.race([
-          inFlight.promise,
-          new Promise<null>((resolve) => {
-            waitTimer = setTimeout(() => resolve(null), 6000);
-          }),
-        ]);
-        if (waitTimer) clearTimeout(waitTimer);
-      } else {
-        completedPath = inFlight
-          ? await inFlight.promise
-          : await ensureTranscodedFile(trackId, filePath, stat.mtimeMs, quality, format, 'live');
-      }
+    if (rangeStart > 0 || isSmallProbeRange) {
+      const inFlight = getInFlightTranscodeJob(trackId, stat.mtimeMs, quality, format);
+      let waitTimer: NodeJS.Timeout | null = null;
+      const completedPath = await Promise.race([
+        inFlight
+          ? inFlight.promise
+          : ensureTranscodedFile(trackId, filePath, stat.mtimeMs, quality, format, 'live'),
+        new Promise<null>((resolve) => {
+          waitTimer = setTimeout(() => resolve(null), 5000);
+        }),
+      ]);
+      if (waitTimer) clearTimeout(waitTimer);
       if (completedPath) {
         try {
           const cStat = await fs.promises.stat(completedPath);
@@ -1287,17 +1280,20 @@ server.get('/api/stream/:trackId', { config: { compress: false } }, async (req: 
           quality,
           format
         );
-        reply.raw.on('close', () => {
+        const onClientDisconnect = () => {
           if (!reply.raw.writableEnded) {
             cleanup();
           }
-        });
+        };
+        req.raw.on('close', onClientDisconnect);
+        reply.raw.on('close', onClientDisconnect);
 
         reply.status(200);
         reply.headers({
           'Content-Type': contentType,
           'Cache-Control': 'no-store',
           'Connection': 'keep-alive',
+          'X-Accel-Buffering': 'no',
           'Timing-Allow-Origin': '*',
           'Access-Control-Allow-Origin': '*',
           'Access-Control-Allow-Headers': 'Range, Content-Range, Accept-Ranges, Cache-Control',
@@ -1363,7 +1359,7 @@ server.post('/api/stream/prepare', { preHandler: [(server as any).authenticate] 
     const id = Number(val);
     if (Number.isInteger(id) && id > 0 && !ids.includes(id)) {
       ids.push(id);
-      if (ids.length >= 3) break;
+      if (ids.length >= 4) break;
     }
   }
   if (ids.length === 0) {

@@ -313,8 +313,20 @@ nextAudioPreloader.volume = 0;
 mountHiddenAudioElement(nextAudioPreloader, 'jellyfy-next-preloader');
 let preloadedNextTrackUrl: string | null = null;
 
+function abortNextPreloader() {
+  preloadedNextTrackUrl = null;
+  try { nextAudioPreloader.pause(); } catch (_) {}
+  try {
+    if (nextAudioPreloader.getAttribute('src') || nextAudioPreloader.src) {
+      nextAudioPreloader.removeAttribute('src');
+      nextAudioPreloader.load();
+    }
+  } catch (_) {}
+}
+
+// Only pre-parse local blob: URLs in DOM; NEVER open duplicate remote HTTP streams via nextAudioPreloader
 function preloadNextTrackElement(url: string | null) {
-  if (!url || preloadedNextTrackUrl === url) return;
+  if (!url || !url.startsWith('blob:') || preloadedNextTrackUrl === url) return;
   try {
     preloadedNextTrackUrl = url;
     nextAudioPreloader.src = url;
@@ -327,8 +339,49 @@ let prefetchTimeout: any = null;
 let isPrefetching = false;
 let prefetchAbortController: AbortController | null = null;
 let prepareServerTimeout: any = null;
+let prepareServerAbortController: AbortController | null = null;
+let prewarmPausedAbortController: AbortController | null = null;
+let prewarmQueueBlobTimeout: any = null;
 let lastPreparedKey = '';
 let lastPreparedAt = 0;
+let activeLoadingTrackId: number | null = null;
+let remoteTrackLoadStartMs = 0;
+let reportedSlowStartForReqId = -1;
+let activeRecoverySeq = 0;
+
+function abortPrewarmPausedTrack() {
+  if (prewarmPausedAbortController) {
+    try {
+      prewarmPausedAbortController.abort();
+    } catch (_) {}
+    prewarmPausedAbortController = null;
+  }
+  prewarmingPausedTrackId = null;
+}
+
+function abortPrepareServerRequest() {
+  if (prepareServerTimeout) {
+    clearTimeout(prepareServerTimeout);
+    prepareServerTimeout = null;
+  }
+  if (prepareServerAbortController) {
+    try {
+      prepareServerAbortController.abort();
+    } catch (_) {}
+    prepareServerAbortController = null;
+  }
+}
+
+function schedulePrewarmQueueBlobUrls(q: Track[], startIdx: number, count: number) {
+  if (prewarmQueueBlobTimeout) {
+    clearTimeout(prewarmQueueBlobTimeout);
+    prewarmQueueBlobTimeout = null;
+  }
+  prewarmQueueBlobTimeout = setTimeout(() => {
+    prewarmQueueBlobTimeout = null;
+    prewarmQueueBlobUrls(q, startIdx, count);
+  }, 4000);
+}
 
 function cancelActivePrefetch() {
   if (prefetchTimeout) {
@@ -342,6 +395,9 @@ function cancelActivePrefetch() {
     prefetchAbortController = null;
   }
   isPrefetching = false;
+  abortNextPreloader();
+  abortPrewarmPausedTrack();
+  abortPrepareServerRequest();
 }
 
 function getBufferedEndAtCurrentTime(): number {
@@ -377,7 +433,7 @@ function schedulePrepareUpcomingOnServer() {
       const format = getPreferredStreamFormat();
 
       const ids: number[] = [];
-      for (let offset = 1; offset <= 3; offset++) {
+      for (let offset = 1; offset <= 4; offset++) {
         const idx = store.currentIndex + offset;
         let candidate: Track | undefined;
         if (idx < store.queue.length) {
@@ -391,7 +447,7 @@ function schedulePrepareUpcomingOnServer() {
         if (isTrackDownloadedLocally(candidate.id) || hasTrackInStreamCache(candidate.id)) continue;
         if (!ids.includes(candidate.id)) {
           ids.push(candidate.id);
-          if (ids.length >= 2) break;
+          if (ids.length >= 3) break;
         }
       }
 
@@ -402,15 +458,28 @@ function schedulePrepareUpcomingOnServer() {
       lastPreparedKey = key;
       lastPreparedAt = now;
 
+      if (prepareServerAbortController) {
+        try { prepareServerAbortController.abort(); } catch (_) {}
+      }
+      const controller = new AbortController();
+      prepareServerAbortController = controller;
+
       apiRequest('/stream/prepare', {
         method: 'POST',
         body: JSON.stringify({ trackIds: ids, quality, format }),
         silentOffline: true,
         retries: 0,
         timeoutMs: 4000,
-      }).catch(() => {});
+        signal: controller.signal,
+      })
+        .catch(() => {})
+        .finally(() => {
+          if (prepareServerAbortController === controller) {
+            prepareServerAbortController = null;
+          }
+        });
     } catch (_) {}
-  }, 600);
+  }, 250);
 }
 
 // Crossfade fade controller
@@ -426,9 +495,13 @@ async function prewarmPausedTrack(track: Track | null | undefined) {
   if (!track || !track.id || track.id <= 0 || track.isPreview || track.streamUrl) return;
   if (getSynchronousBlobUrl(track.id) || getSynchronousStreamBlob(track.id)) return;
   if (prewarmingPausedTrackId === track.id) return;
+  abortPrewarmPausedTrack();
   prewarmingPausedTrackId = track.id;
+  const controller = new AbortController();
+  prewarmPausedAbortController = controller;
   try {
     const offlineCached = await isTrackCached(track.id);
+    if (controller.signal.aborted) return;
     if (offlineCached) {
       await getCachedTrackUrl(track.id);
       return;
@@ -440,13 +513,16 @@ async function prewarmPausedTrack(track: Track | null | undefined) {
     if ((typeof navigator === 'undefined' || navigator.onLine) && getStreamCacheLimitMb() > 0) {
       const q = resolveEffectiveStreamQuality(usePlayerStore.getState().streamQualityPref);
       const fmt = getPreferredStreamFormat();
-      const ok = await prefetchTrackToStreamCache(track, q, fmt, undefined, 35000);
-      if (ok) {
+      const ok = await prefetchTrackToStreamCache(track, q, fmt, controller.signal, 35000);
+      if (ok && !controller.signal.aborted) {
         await getStreamCachedTrackUrl(track.id, q);
       }
     }
   } catch (_) {
   } finally {
+    if (prewarmPausedAbortController === controller) {
+      prewarmPausedAbortController = null;
+    }
     if (prewarmingPausedTrackId === track.id) {
       prewarmingPausedTrackId = null;
     }
@@ -1340,17 +1416,59 @@ function startPlaybackWatchdog() {
   }, 2500);
 }
 
+function abortPreviousTrackLoad(keepCurrentAudioSrc: boolean) {
+  clearInterruptionRetries();
+  if (waitingTimeout) {
+    clearTimeout(waitingTimeout);
+    waitingTimeout = null;
+  }
+  if (stallTimeout) {
+    clearTimeout(stallTimeout);
+    stallTimeout = null;
+  }
+  if (errorRecoveryTimeout) {
+    clearTimeout(errorRecoveryTimeout);
+    errorRecoveryTimeout = null;
+  }
+  if (prewarmQueueBlobTimeout) {
+    clearTimeout(prewarmQueueBlobTimeout);
+    prewarmQueueBlobTimeout = null;
+  }
+  cancelActivePrefetch();
+  // Supersede any in-flight stream recovery immediately so the new track is never blocked
+  isRecoveringStream = false;
+  remoteTrackLoadStartMs = 0;
+
+  if (!keepCurrentAudioSrc) {
+    setInternalSrcChange(true);
+    try {
+      audio.pause();
+    } catch (_) {}
+    try {
+      if (audio.getAttribute('src') || audio.src) {
+        audio.removeAttribute('src');
+        audio.load();
+      }
+    } catch (_) {}
+  }
+}
+
 function startPlaybackForTrack(track: Track, startTime = 0, autoPlay = true) {
   onTrackPlaybackStart(track);
-  cancelActivePrefetch();
   const reqId = ++currentPlayRequestId;
+  const isSameTrack =
+    activeLoadingTrackId !== null &&
+    activeLoadingTrackId === track.id &&
+    Boolean(audio.getAttribute('src'));
+  activeLoadingTrackId = track.id;
   stallsOnCurrentTrack = 0;
+  networkRetryCount = 0;
   pendingRecoveryOnResume = false;
   pendingRecoveryTime = 0;
   setCurrentlyPlayingTrackId(track.id);
   markTrackTransitionStart();
 
-  // Ensure WebAudio C++-thread keep-alive is running BEFORE mutating audio.src
+  // Ensure WebAudio C++-thread keep-alive is running BEFORE aborting/mutating audio.src
   // so Chromium keeps the renderer audible and at high importance during track handover.
   lastBufferProgressWallTime = Date.now();
   if (autoPlay) {
@@ -1358,11 +1476,15 @@ function startPlaybackForTrack(track: Track, startTime = 0, autoPlay = true) {
     isUserInitiatedPause = false;
     wasFrozenSinceLastPlay = false;
     activateSilentAnchor();
-    // Hold the Android MediaSession / media notification while audio.src is swapped in background
+    // Hold the Android MediaSession / media notification while audio.src is aborted & swapped in background
     if (typeof document !== 'undefined' && document.hidden) {
       startTransitionBridge(`track #${track.id}`);
     }
   }
+
+  // Abruptly abort any previous track's HTTP stream, prefetch, prewarm, and recovery timers immediately at t=0ms
+  abortPreviousTrackLoad(isSameTrack);
+
   diag(`[track] start #${track.id} autoPlay=${autoPlay} hidden=${typeof document !== 'undefined' && document.hidden} blob=${Boolean(track.id > 0 && (getSynchronousBlobUrl(track.id) || getSynchronousStreamBlob(track.id)))}`);
 
   // If track has an explicit streamUrl (e.g. instant streaming from search)
@@ -1372,7 +1494,16 @@ function startPlaybackForTrack(track: Track, startTime = 0, autoPlay = true) {
       const needsChange = !audio.src.endsWith(targetSrc) && audio.src !== targetSrc;
       if (needsChange) {
         setInternalSrcChange(true);
+        try { audio.pause(); } catch (_) {}
+        try {
+          if (audio.getAttribute('src') || audio.src) {
+            audio.removeAttribute('src');
+            audio.load();
+          }
+        } catch (_) {}
+        remoteTrackLoadStartMs = targetSrc.startsWith('blob:') ? 0 : Date.now();
         audio.src = targetSrc;
+        audio.load();
       }
 
       const applySeek = () => {
@@ -1435,10 +1566,20 @@ function startPlaybackForTrack(track: Track, startTime = 0, autoPlay = true) {
   }
 
   const applyPlayback = (targetSrc: string) => {
+    if (reqId !== currentPlayRequestId) return;
     const needsChange = !audio.src.endsWith(targetSrc) && audio.src !== targetSrc;
     if (needsChange) {
       setInternalSrcChange(true);
+      try { audio.pause(); } catch (_) {}
+      try {
+        if (audio.getAttribute('src') || audio.src) {
+          audio.removeAttribute('src');
+          audio.load();
+        }
+      } catch (_) {}
+      remoteTrackLoadStartMs = targetSrc.startsWith('blob:') ? 0 : Date.now();
       audio.src = targetSrc;
+      audio.load();
     }
 
     const applySeek = () => {
@@ -1602,22 +1743,27 @@ function startPlaybackForTrack(track: Track, startTime = 0, autoPlay = true) {
   applyPlayback(streamUrl);
   schedulePrepareUpcomingOnServer();
 
-  // 4. Safety check: if CacheStorage has this track even though localStorage index missed it, upgrade if stalled
+  // 4. Lazy safety check: only hit CacheStorage if remote stream hasn't buffered after 1.5s
+  //    (avoids disk/cache contention at t=0ms on cold remote track starts)
   if (track.id > 0) {
-    Promise.all([
-      getCachedTrackUrl(track.id).catch(() => null),
-      getStreamCachedTrackUrl(track.id, quality).catch(() => null),
-    ]).then(([offlineUrl, streamCached]) => {
+    setTimeout(() => {
       if (reqId !== currentPlayRequestId || !autoPlay || isUserInitiatedPause) return;
-      const blobUrl = offlineUrl || streamCached?.blobUrl;
-      if (blobUrl && (audio.paused || audio.readyState < 2 || audio.error !== null)) {
-        usePlayerStore.setState({
-          activeStreamQuality: offlineUrl ? 'offline' : 'cache',
-          isBuffering: false,
-        });
-        applyPlayback(blobUrl);
-      }
-    }).catch(() => {});
+      if (audio.readyState >= 2 && !audio.paused && audio.error === null) return;
+      Promise.all([
+        getCachedTrackUrl(track.id).catch(() => null),
+        getStreamCachedTrackUrl(track.id, quality).catch(() => null),
+      ]).then(([offlineUrl, streamCached]) => {
+        if (reqId !== currentPlayRequestId || !autoPlay || isUserInitiatedPause) return;
+        const blobUrl = offlineUrl || streamCached?.blobUrl;
+        if (blobUrl && (audio.paused || audio.readyState < 2 || audio.error !== null)) {
+          usePlayerStore.setState({
+            activeStreamQuality: offlineUrl ? 'offline' : 'cache',
+            isBuffering: false,
+          });
+          applyPlayback(blobUrl);
+        }
+      }).catch(() => {});
+    }, 1500);
   }
 }
 
@@ -1738,6 +1884,8 @@ async function recoverAudioStream(
   skipStreamCache: boolean = false
 ): Promise<void> {
   if (isRecoveringStream) return;
+  const reqId = currentPlayRequestId;
+  const recoveryToken = ++activeRecoverySeq;
   isRecoveringStream = true;
   pendingRecoveryOnResume = false;
   pendingRecoveryTime = 0;
@@ -1812,6 +1960,7 @@ async function recoverAudioStream(
           body: JSON.stringify({ track }),
           timeoutMs: 6000,
         });
+        if (reqId !== currentPlayRequestId) return;
         if (res?.track && res.track.id > 0) {
           usePlayerStore.setState({ currentTrack: res.track });
         }
@@ -1823,6 +1972,7 @@ async function recoverAudioStream(
         }
       } catch (_) {}
 
+      if (reqId !== currentPlayRequestId) return;
       if (!targetSrc) {
         if (track.streamUrl) {
           targetSrc = track.streamUrl;
@@ -1841,6 +1991,8 @@ async function recoverAudioStream(
       recoveredQuality = q;
       targetSrc = buildStreamUrl(track.id, q, fmt, forceCacheBust ? { reconnectTs: Date.now() } : undefined);
     }
+
+    if (reqId !== currentPlayRequestId) return;
 
     usePlayerStore.setState({
       activeStreamQuality: recoveredQuality,
@@ -1878,6 +2030,10 @@ async function recoverAudioStream(
       const fallbackTimer = setTimeout(done, 4000);
 
       const onCanPlay = () => {
+        if (reqId !== currentPlayRequestId) {
+          done();
+          return;
+        }
         if (targetTime > 0 && isFinite(targetTime)) {
           try {
             audio.currentTime = Math.min(targetTime, audio.duration || targetTime);
@@ -1902,6 +2058,8 @@ async function recoverAudioStream(
       }
     });
 
+    if (reqId !== currentPlayRequestId) return;
+
     if (autoPlay && !isUserInitiatedPause) {
       checkAndInitAudioGraph();
       if (audioCtx && (audioCtx.state === 'suspended' || (audioCtx.state as string) === 'interrupted')) {
@@ -1910,6 +2068,7 @@ async function recoverAudioStream(
 
       try {
         await audio.play();
+        if (reqId !== currentPlayRequestId) return;
         setInternalSrcChange(false);
         usePlayerStore.setState({ isPlaying: true, isBuffering: false });
         activateSilentAnchor();
@@ -1920,6 +2079,7 @@ async function recoverAudioStream(
         }
         networkRetryCount = 0;
       } catch (playErr: any) {
+        if (reqId !== currentPlayRequestId) return;
         setInternalSrcChange(false);
         console.warn('[Play after recovery failed]:', playErr);
         diag(`[recovery] play() failed: ${playErr?.name || playErr}`, true);
@@ -1931,6 +2091,7 @@ async function recoverAudioStream(
           }
         } else if (playErr?.name === 'NotSupportedError' || audio.error?.code === 4) {
           const missing = await isTrackMissingOnServer(track.id);
+          if (reqId !== currentPlayRequestId) return;
           if (missing || (typeof navigator !== 'undefined' && navigator.onLine)) {
             usePlayerStore.setState({ isBuffering: false });
             skipUnavailableTrack(track, missing ? 'recovery HTTP 404' : 'recovery NotSupportedError');
@@ -1954,7 +2115,9 @@ async function recoverAudioStream(
     stopTransitionBridge('recovery ended', true);
     console.warn('[Audio Recovery Exception]:', err);
   } finally {
-    isRecoveringStream = false;
+    if (recoveryToken === activeRecoverySeq) {
+      isRecoveringStream = false;
+    }
   }
 }
 
@@ -2065,6 +2228,9 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
   };
 
   audio.onerror = () => {
+    if (isInternalSrcChange && !audio.getAttribute('src')) {
+      return;
+    }
     markTrackTransitionEnd();
     setInternalSrcChange(false);
     set({ isBuffering: false });
@@ -2188,7 +2354,17 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
     if (isTransitionBridgeActive) {
       stopTransitionBridge('main playing');
     }
-    diag(`[playing] #${get().currentTrack?.id} at ${(audio.currentTime || 0).toFixed(1)}s src=${audio.src.startsWith('blob:') ? 'blob' : 'net'} ctx=${audioCtx ? audioCtx.state : 'none'}`);
+    let startupNote = '';
+    if (remoteTrackLoadStartMs > 0 && !audio.src.startsWith('blob:')) {
+      const startupMs = Date.now() - remoteTrackLoadStartMs;
+      remoteTrackLoadStartMs = 0;
+      startupNote = ` startup=${startupMs}ms`;
+      if (startupMs > 5000 && get().streamQualityPref === 'auto' && reportedSlowStartForReqId !== currentPlayRequestId) {
+        reportedSlowStartForReqId = currentPlayRequestId;
+        reportStreamStall();
+      }
+    }
+    diag(`[playing] #${get().currentTrack?.id} at ${(audio.currentTime || 0).toFixed(1)}s src=${audio.src.startsWith('blob:') ? 'blob' : 'net'} ctx=${audioCtx ? audioCtx.state : 'none'}${startupNote}`);
     diagHeartbeat(true, get().currentTrack?.id);
     ensureWebAudioOutputAlive('onplaying');
     // Restart prefetch schedule once playback is actively flowing (after any initial onwaiting event)
@@ -2643,7 +2819,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
     if (audio.src.startsWith('blob:')) return true;
 
     const cur = audio.currentTime;
-    if (cur < 4) return false;
+    if (cur < 2) return false;
 
     if (!audio.duration || !isFinite(audio.duration) || audio.duration <= 0) {
       return cur >= 10 && audio.readyState >= 3;
@@ -2737,9 +2913,6 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
     }
 
     if (!targetTrack) return;
-    if (isImmediateNext) {
-      preloadNextTrackElement(buildStreamUrl(targetTrack.id, effectiveQuality, format));
-    }
     if (getStreamCacheLimitMb() === 0) return;
     if (!isBufferSafeForPrefetch(profile.minBufferAheadSec)) return;
 
@@ -2757,8 +2930,8 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
 
       if (ok && targetOffsetIndex < 2) {
         const sc = await getStreamCachedTrackUrl(targetTrack.id, effectiveQuality).catch(() => null);
-        if (isImmediateNext) {
-          preloadNextTrackElement(sc?.blobUrl || buildStreamUrl(targetTrack.id, effectiveQuality, format));
+        if (isImmediateNext && sc?.blobUrl) {
+          preloadNextTrackElement(sc.blobUrl);
         }
       }
     } catch (err: any) {
@@ -3053,7 +3226,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
       prefetchRecommendationsIfNeeded();
       // Defer queue Blob pre-warming (6× cache lookups + HEAD validations) so it never competes
       // with the network/cache start of the new track at the transition moment
-      setTimeout(() => prewarmQueueBlobUrls(q, idx + 1, 6), 4000);
+      schedulePrewarmQueueBlobUrls(q, idx + 1, 6);
     },
 
     playTrackLocally: (track, newQueue, index, startTime, autoPlay = true, playlistId) => {
@@ -3096,7 +3269,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
       prefetchRecommendationsIfNeeded();
       // Defer queue Blob pre-warming (6× cache lookups + HEAD validations) so it never competes
       // with the network/cache start of the new track at the transition moment
-      setTimeout(() => prewarmQueueBlobUrls(q, idx + 1, 6), 4000);
+      schedulePrewarmQueueBlobUrls(q, idx + 1, 6);
     },
 
     stopLocalPlayback: () => {
@@ -3161,7 +3334,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
       useSyncStore.getState().sendPlaybackState({ currentTime: 0, duration: initialDur, isPlaying: true });
       scheduleNextTrackPrefetch();
       prefetchRecommendationsIfNeeded();
-      prewarmQueueBlobUrls(shuffledQueue, 1, 5);
+      schedulePrewarmQueueBlobUrls(shuffledQueue, 1, 5);
     },
 
     togglePlay: () => {

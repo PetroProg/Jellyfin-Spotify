@@ -156,21 +156,27 @@ export function resolveEffectiveStreamQuality(pref: StreamQualityPreference): Re
     return pref;
   }
 
-  const { saveData, effectiveType } = getNetworkConnectionInfo();
+  const { saveData, effectiveType, downlinkMbps } = getNetworkConnectionInfo();
   const measured = getMeasuredThroughputKbps();
+  const isRemote = !isLocalLanHost();
 
   let base: ResolvedStreamQuality;
   if (
     saveData ||
     effectiveType === 'slow-2g' ||
     effectiveType === '2g' ||
-    (measured !== null && measured < 350)
+    (measured !== null && measured < 350) ||
+    (measured === null && isRemote && downlinkMbps !== null && downlinkMbps > 0 && downlinkMbps <= 0.8)
   ) {
     base = 'low';
-  } else if (effectiveType === '3g' || (measured !== null && measured < 900)) {
+  } else if (
+    effectiveType === '3g' ||
+    (measured !== null && measured < 900) ||
+    (measured === null && isRemote && downlinkMbps !== null && downlinkMbps > 0 && downlinkMbps <= 2.2)
+  ) {
     base = 'medium';
-  } else if (!isLocalLanHost()) {
-    // Variant A default for remote connections (Tailscale / LTE / remote Wi-Fi): transparent Opus 160k
+  } else if (isRemote) {
+    // Default for fast remote connections (Tailscale / LTE / remote Wi-Fi): transparent Opus 160k
     base = 'high';
   } else {
     base = 'original';
@@ -226,14 +232,14 @@ export function getPrefetchProfile(quality: ResolvedStreamQuality): {
 } {
   switch (quality) {
     case 'low':
-      return { lookaheadTracks: 1, minBufferAheadSec: 18, allowBackgroundOfflineSync: false };
+      return { lookaheadTracks: 2, minBufferAheadSec: 12, allowBackgroundOfflineSync: false };
     case 'medium':
-      return { lookaheadTracks: 2, minBufferAheadSec: 15, allowBackgroundOfflineSync: true };
+      return { lookaheadTracks: 2, minBufferAheadSec: 10, allowBackgroundOfflineSync: true };
     case 'high':
-      return { lookaheadTracks: 3, minBufferAheadSec: 12, allowBackgroundOfflineSync: true };
+      return { lookaheadTracks: 3, minBufferAheadSec: 8, allowBackgroundOfflineSync: true };
     case 'original':
     default:
-      return { lookaheadTracks: 3, minBufferAheadSec: 10, allowBackgroundOfflineSync: true };
+      return { lookaheadTracks: 3, minBufferAheadSec: 6, allowBackgroundOfflineSync: true };
   }
 }
 
