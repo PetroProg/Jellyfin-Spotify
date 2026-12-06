@@ -15,6 +15,7 @@ import { usePlayerStore, buildRecommendationsUrl } from '../store/playerStore';
 import { useI18nStore } from '../store/i18nStore';
 import { apiRequest } from '../api/client';
 import { Track } from '../types';
+import { ArtistLinks } from './ArtistLinks';
 
 export const QueueModal: React.FC = () => {
   const { t } = useI18nStore();
@@ -209,7 +210,7 @@ export const QueueModal: React.FC = () => {
                 </div>
                 <div className="min-w-0 flex-1">
                   <p className="text-sm font-bold text-cat-text truncate">{currentTrack.title}</p>
-                  <p className="text-xs text-cat-subtext0 truncate">{currentTrack.artist}</p>
+                  <p className="text-xs text-cat-subtext0 truncate"><ArtistLinks artist={currentTrack.artist} stopPropagation /></p>
                   {currentTrack.album && (
                     <p className="text-[11px] text-cat-subtext1/60 truncate">{currentTrack.album}</p>
                   )}
@@ -305,7 +306,7 @@ export const QueueModal: React.FC = () => {
                             </span>
                           )}
                         </div>
-                        <p className="text-[11px] sm:text-xs text-cat-subtext0 truncate">{track.artist}</p>
+                        <p className="text-[11px] sm:text-xs text-cat-subtext0 truncate"><ArtistLinks artist={track.artist} stopPropagation /></p>
                       </div>
 
                       {/* Reorder Buttons & Actions */}
@@ -380,7 +381,7 @@ export const QueueModal: React.FC = () => {
                       </div>
                       <div className="min-w-0 flex-1">
                         <p className="text-xs font-semibold text-cat-text truncate">{rec.title}</p>
-                        <p className="text-[11px] text-cat-subtext0 truncate">{rec.artist}</p>
+                        <p className="text-[11px] text-cat-subtext0 truncate"><ArtistLinks artist={rec.artist} stopPropagation /></p>
                       </div>
                     </div>
 

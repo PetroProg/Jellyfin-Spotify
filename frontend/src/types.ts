@@ -20,6 +20,7 @@ export interface Track {
   bitrate?: number | null;
   streamUrl?: string;
   isPreview?: boolean;
+  isExternal?: boolean;
   is_downloaded?: boolean | number;
 }
 
@@ -73,4 +74,69 @@ export interface SpotifySearchResult {
   is_downloaded: boolean;
   local_track_id: number | null;
   local_track?: Track | null;
+}
+
+export interface ArtistCatalogTrack extends SpotifySearchResult {
+  track_position?: number;
+  disk_number?: number;
+}
+
+export interface ArtistProfile {
+  name: string;
+  queryName: string;
+  cover_url: string | null;
+  genres: string[];
+  category: string | null;
+  deezer_id: number | null;
+  spotify_id: string | null;
+  nb_fan: number | null;
+  localTrackCount: number;
+  catalogTrackCount: number;
+  albumCount: number;
+}
+
+export interface ArtistAlbum {
+  id: string;
+  source: 'deezer' | 'spotify' | 'itunes';
+  title: string;
+  cover_url: string;
+  release_date: string;
+  record_type: 'album' | 'ep' | 'single' | 'compilation';
+  nb_tracks: number | null;
+}
+
+export interface RelatedArtist {
+  name: string;
+  deezer_id?: number | null;
+  cover_url?: string | null;
+}
+
+export interface ArtistPageData {
+  artist: ArtistProfile;
+  localTracks: Track[];
+  popularTracks: ArtistCatalogTrack[];
+  hasMorePopular: boolean;
+  popularTotal: number;
+  albums: ArtistAlbum[];
+  relatedArtists: RelatedArtist[];
+}
+
+export interface ArtistPopularPageResponse {
+  tracks: ArtistCatalogTrack[];
+  hasMore: boolean;
+  total: number;
+  nextOffset: number;
+}
+
+export interface ArtistAlbumTracksResponse {
+  album: {
+    id: string;
+    source: 'deezer' | 'spotify' | 'itunes';
+    title: string;
+    artist: string;
+    cover_url: string;
+    release_date: string;
+    record_type?: string;
+  };
+  tracks: ArtistCatalogTrack[];
 }

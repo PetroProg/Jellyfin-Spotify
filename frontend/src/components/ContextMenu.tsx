@@ -1,5 +1,8 @@
 import React, { useEffect, useRef } from 'react';
-import { ListPlus, Ban, FolderPlus, Trash2, Heart, Sparkles } from 'lucide-react';
+import { ListPlus, Ban, FolderPlus, Trash2, Heart, Sparkles, Mic2 } from 'lucide-react';
+import { ArtistLinks } from './ArtistLinks';
+import { useNavigationStore } from '../store/navigationStore';
+import { splitArtistNames } from '../utils/artistParser';
 import { Track } from '../types';
 import { usePlayerStore } from '../store/playerStore';
 import { useI18nStore } from '../store/i18nStore';
@@ -95,7 +98,7 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
 
   // Adjust position so it doesn't overflow screen
   const safeX = Math.max(10, Math.min(position.x, window.innerWidth - 220));
-  const safeY = Math.max(10, Math.min(position.y, window.innerHeight - 260));
+  const safeY = Math.max(10, Math.min(position.y, window.innerHeight - 310));
 
   return (
     <>
@@ -119,8 +122,22 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
       >
         <div className="px-3 py-1.5 border-b border-cat-surface0/40 mb-1">
           <p className="font-semibold text-cat-text truncate text-xs">{track.title}</p>
-          <p className="text-cat-subtext0 truncate text-[11px]">{track.artist}</p>
+          <p className="text-cat-subtext0 truncate text-[11px]"><ArtistLinks artist={track.artist} onNavigate={onClose} /></p>
         </div>
+
+        <button
+          onClick={() => {
+            const primary = splitArtistNames(track.artist)[0] || track.artist;
+            onClose();
+            if (primary) {
+              useNavigationStore.getState().openArtist(primary);
+            }
+          }}
+          className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-cat-text hover:bg-cat-surface0 text-left transition-colors"
+        >
+          <Mic2 className="w-4 h-4 text-cat-blue" />
+          {t('Go to Artist', 'К исполнителю')}
+        </button>
 
         <button
           onClick={() => {

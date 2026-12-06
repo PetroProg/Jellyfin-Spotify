@@ -3,6 +3,7 @@ import { Ban, Music2 } from 'lucide-react';
 import { usePlayerStore, buildRecommendationsUrl } from '../store/playerStore';
 import { apiRequest } from '../api/client';
 import { useI18nStore } from '../store/i18nStore';
+import { ArtistLinks } from './ArtistLinks';
 
 export const QueuePanel: React.FC = () => {
   const { t } = useI18nStore();
@@ -57,7 +58,7 @@ export const QueuePanel: React.FC = () => {
               </div>
               <div className="min-w-0 flex-1">
                 <p className="text-xs font-semibold text-cat-text truncate">{track.title}</p>
-                <p className="text-[11px] text-cat-subtext0 truncate">{track.artist}</p>
+                <p className="text-[11px] text-cat-subtext0 truncate"><ArtistLinks artist={track.artist} stopPropagation /></p>
               </div>
             </div>
           ))
@@ -88,7 +89,7 @@ export const QueuePanel: React.FC = () => {
                 </div>
                 <div className="min-w-0 flex-1">
                   <p className="text-xs font-semibold text-cat-text truncate">{rec.title}</p>
-                  <p className="text-[11px] text-cat-subtext0 truncate">{rec.artist}</p>
+                  <p className="text-[11px] text-cat-subtext0 truncate"><ArtistLinks artist={rec.artist} stopPropagation /></p>
                 </div>
               </div>
 

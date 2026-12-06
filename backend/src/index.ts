@@ -54,6 +54,7 @@ import {
   sanitizeFilename
 } from './downloader';
 import { getRecommendations, invalidateUserRecCache } from './recommendations';
+import { getArtistProfile, getArtistPopularTracksPage, getArtistAlbumTracks } from './artistService';
 import { getJellyfinStatus } from './jellyfin';
 import { setupWebSocketSync, broadcastToUser, terminateUserSessions } from './sync';
 import { getOrGenerateDailyMixes, saveDailyMixAsPlaylist } from './dailyMix';
@@ -2808,7 +2809,7 @@ server.post('/api/tracks/download-single', { preHandler: [(server as any).authen
 });
 
 server.post('/api/tracks/play-instant', { preHandler: [(server as any).authenticate] }, async (req: any, reply: any) => {
-  const limitCheck = consumeRateLimit('play_instant:' + req.user.id, 15, 60000);
+  const limitCheck = consumeRateLimit('play_instant:' + req.user.id, 25, 60000);
   if (limitCheck.blocked) {
     return reply.status(429).send({ error: `Слишком много запросов на мгновенное воспроизведение. Подождите ${limitCheck.retryAfterSec || 60} сек.` });
   }
@@ -3220,6 +3221,88 @@ server.get('/api/recommendations', { preHandler: [(server as any).authenticate] 
     limit
   });
   return { recommendations: recs };
+});
+
+// ----------------- ARTIST PROFILE & DISCOGRAPHY -----------------
+async function handleArtistProfileRequest(req: any, reply: any, rawName: string) {
+  const limitCheck = consumeRateLimit('artist:' + req.user.id, 40, 60000);
+  if (limitCheck.blocked) {
+    return reply.status(429).send({ error: `Слишком много запросов исполнителя. Подождите ${limitCheck.retryAfterSec || 60} сек.` });
+  }
+
+  const name = String(rawName || '').trim().slice(0, 150);
+  if (!name) {
+    return reply.status(400).send({ error: 'Имя исполнителя не указано' });
+  }
+
+  try {
+    return await getArtistProfile(name, req.user.id);
+  } catch (err: any) {
+    console.warn('[Artist Profile Error]', err.message);
+    return reply.status(500).send({ error: 'Не удалось загрузить профиль исполнителя' });
+  }
+}
+
+server.get('/api/artists/profile', { preHandler: [(server as any).authenticate] }, async (req: any, reply: any) => {
+  return handleArtistProfileRequest(req, reply, req.query?.name || '');
+});
+
+server.get('/api/artists/tracks', { preHandler: [(server as any).authenticate] }, async (req: any, reply: any) => {
+  const limitCheck = consumeRateLimit('artist_tracks:' + req.user.id, 40, 60000);
+  if (limitCheck.blocked) {
+    return reply.status(429).send({ error: `Слишком много запросов треков исполнителя. Подождите ${limitCheck.retryAfterSec || 60} сек.` });
+  }
+
+  const name = String(req.query?.name || '').trim().slice(0, 150);
+  if (!name) {
+    return reply.status(400).send({ error: 'Имя исполнителя не указано' });
+  }
+
+  const offset = Number(req.query?.offset ?? 0);
+  const limit = Number(req.query?.limit ?? 50);
+  const rawDeezerId = req.query?.deezerId !== undefined ? Number(req.query.deezerId) : null;
+  const deezerId = rawDeezerId && Number.isInteger(rawDeezerId) && rawDeezerId > 0 ? rawDeezerId : null;
+
+  try {
+    return await getArtistPopularTracksPage(
+      name,
+      req.user.id,
+      Number.isFinite(offset) ? offset : 0,
+      Number.isFinite(limit) ? limit : 50,
+      deezerId
+    );
+  } catch (err: any) {
+    console.warn('[Artist Tracks Page Error]', err.message);
+    return reply.status(500).send({ error: 'Не удалось загрузить дополнительные треки исполнителя' });
+  }
+});
+
+server.get('/api/artists/albums/:source/:albumId/tracks', { preHandler: [(server as any).authenticate] }, async (req: any, reply: any) => {
+  const limitCheck = consumeRateLimit('artist_album:' + req.user.id, 40, 60000);
+  if (limitCheck.blocked) {
+    return reply.status(429).send({ error: `Слишком много запросов альбома. Подождите ${limitCheck.retryAfterSec || 60} сек.` });
+  }
+
+  const source = String(req.params?.source || '').toLowerCase().trim();
+  const albumId = String(req.params?.albumId || '').trim();
+
+  if (source !== 'deezer' && source !== 'spotify' && source !== 'itunes') {
+    return reply.status(400).send({ error: 'Некорректный источник альбома' });
+  }
+  if (!albumId || !/^[a-zA-Z0-9]{1,32}$/.test(albumId)) {
+    return reply.status(400).send({ error: 'Некорректный идентификатор альбома' });
+  }
+
+  try {
+    return await getArtistAlbumTracks(source, albumId, req.user.id);
+  } catch (err: any) {
+    console.warn('[Artist Album Tracks Error]', err.message);
+    return reply.status(404).send({ error: err.message || 'Не удалось загрузить треки альбома' });
+  }
+});
+
+server.get('/api/artists/:name', { preHandler: [(server as any).authenticate] }, async (req: any, reply: any) => {
+  return handleArtistProfileRequest(req, reply, req.params?.name || '');
 });
 
 // ----------------- SETTINGS & SYSTEM STATUS -----------------

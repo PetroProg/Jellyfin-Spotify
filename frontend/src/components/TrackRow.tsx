@@ -3,6 +3,7 @@ import { Play, MoreHorizontal, Music2, Heart, Loader2 } from 'lucide-react';
 import { Track } from '../types';
 import { usePlayerStore } from '../store/playerStore';
 import { useI18nStore } from '../store/i18nStore';
+import { ArtistLinks } from './ArtistLinks';
 
 interface TrackRowProps {
   track: Track;
@@ -93,14 +94,14 @@ export const TrackRow: React.FC<TrackRowProps> = ({
             )}
           </div>
           <p className="text-xs text-cat-subtext0 truncate mt-0.5 md:hidden">
-            {track.artist}
+            <ArtistLinks artist={track.artist} stopPropagation />
           </p>
         </div>
       </div>
 
       {/* Col 2: Artist (desktop md+) */}
-      <div className="hidden md:block w-1/5 text-xs text-cat-subtext0 hover:text-cat-text truncate pr-3 transition-colors">
-        {track.artist}
+      <div className="hidden md:block w-1/5 text-xs text-cat-subtext0 truncate pr-3 transition-colors">
+        <ArtistLinks artist={track.artist} stopPropagation />
       </div>
 
       {/* Col 3: Album (desktop lg+) */}

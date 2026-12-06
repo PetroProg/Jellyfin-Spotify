@@ -202,10 +202,15 @@ const savePlayerSessionState = (state: Partial<PlayerState>, force: boolean = fa
       localStorage.removeItem(STORAGE_KEY_PLAYER_SESSION);
       return;
     }
-    const q = Array.isArray(state.queue) ? state.queue.slice(0, 300) : [];
-    const oq = Array.isArray(state.originalQueue) ? state.originalQueue.slice(0, 300) : [];
+    const stripTransient = (t: Track): Track => {
+      if (!t || (!t.streamUrl && !t.isPreview)) return t;
+      const { streamUrl: _su, isPreview: _ip, ...clean } = t;
+      return clean;
+    };
+    const q = Array.isArray(state.queue) ? state.queue.slice(0, 300).map(stripTransient) : [];
+    const oq = Array.isArray(state.originalQueue) ? state.originalQueue.slice(0, 300).map(stripTransient) : [];
     const payload: SavedPlayerSession = {
-      currentTrack: state.currentTrack,
+      currentTrack: stripTransient(state.currentTrack),
       currentPlaylistId: state.currentPlaylistId ?? null,
       recSeedPlaylistId: state.recSeedPlaylistId ?? state.currentPlaylistId ?? null,
       currentTime: Number(state.currentTime) || 0,
@@ -1569,6 +1574,111 @@ function startPlaybackForTrack(track: Track, startTime = 0, autoPlay = true) {
     return;
   }
 
+  // External (not yet downloaded) catalog track inside a unified queue (e.g. Artist page / Album)
+  if (track.id <= 0) {
+    usePlayerStore.setState({ activeStreamQuality: null, isBuffering: autoPlay, bufferedEnd: 0 });
+    if (!autoPlay) {
+      markTrackTransitionEnd();
+      return;
+    }
+    downloadedInstantTrack = null;
+    pendingInstantPlayReq = null;
+
+    apiRequest<{
+      isExisting: boolean;
+      isPreview?: boolean;
+      isPendingDownload?: boolean;
+      streamUrl?: string;
+      track: Track;
+    }>('/tracks/play-instant', {
+      method: 'POST',
+      body: JSON.stringify({
+        track: {
+          id: track.spotify_id || '',
+          title: track.title,
+          artist: track.artist,
+          album: track.album || '',
+          duration_ms: track.duration_ms || 180000,
+          cover_url: track.cover_url || '',
+        },
+      }),
+      timeoutMs: 30000,
+    })
+      .then((res) => {
+        if (reqId !== currentPlayRequestId) return;
+        const state = usePlayerStore.getState();
+
+        if (res.isPendingDownload) {
+          pendingInstantPlayReq = {
+            reqId,
+            tempId: track.id,
+            spotifyId: track.spotify_id || '',
+            title: track.title,
+            artist: track.artist,
+            autoPlay,
+          };
+          usePlayerStore.setState({ isBuffering: true });
+          toast.info(
+            tr(
+              `Downloading "${track.title}"... Playback will start automatically`,
+              `Скачиваем «${track.title}»... Воспроизведение начнётся автоматически`
+            )
+          );
+          return;
+        }
+
+        if (res.isExisting && !res.isPreview && res.track && res.track.id > 0) {
+          const realTrack: Track = { ...res.track, is_downloaded: 1, isExternal: false };
+          const matcher = (t: Track) =>
+            t.id === track.id || matchesInstantTrack(t, track.spotify_id || '', realTrack);
+          usePlayerStore.setState({
+            currentTrack: realTrack,
+            duration: (realTrack.duration_ms || 180000) / 1000,
+            queue: replaceTrackInList(state.queue, matcher, realTrack),
+            originalQueue: replaceTrackInList(state.originalQueue, matcher, realTrack),
+          });
+          try {
+            window.dispatchEvent(
+              new CustomEvent('jellyfy:instant_track_downloaded', {
+                detail: { spotifyId: track.spotify_id || realTrack.spotify_id || '', track: realTrack },
+              })
+            );
+          } catch (_) {}
+          startPlaybackForTrack(realTrack, startTime, autoPlay);
+          return;
+        }
+
+        if (res.track && res.streamUrl) {
+          const previewTrack: Track = {
+            ...track,
+            album: res.track.album || track.album,
+            cover_url: res.track.cover_url || track.cover_url,
+            duration_ms: res.track.duration_ms || track.duration_ms,
+            streamUrl: res.streamUrl,
+            isPreview: Boolean(res.isPreview),
+            isExternal: true,
+          };
+          usePlayerStore.setState({
+            currentTrack: previewTrack,
+            duration: (previewTrack.duration_ms || 180000) / 1000,
+          });
+          startPlaybackForTrack(previewTrack, startTime, autoPlay);
+          return;
+        }
+
+        usePlayerStore.setState({ isBuffering: false, isPlaying: false });
+        markTrackTransitionEnd();
+      })
+      .catch((err: any) => {
+        if (reqId !== currentPlayRequestId) return;
+        console.warn('[External track play-instant error]:', err);
+        usePlayerStore.setState({ isBuffering: false, isPlaying: false });
+        markTrackTransitionEnd();
+        toast.error(err?.message || tr('Failed to play track', 'Не удалось воспроизвести трек'));
+      });
+    return;
+  }
+
   const applyPlayback = (targetSrc: string) => {
     if (reqId !== currentPlayRequestId) return;
     const needsChange = !audio.src.endsWith(targetSrc) && audio.src !== targetSrc;
@@ -1823,6 +1933,43 @@ let errorRecoveryTimeout: any = null;
 let stallTimeout: any = null;
 let waitingTimeout: any = null;
 let downloadedInstantTrack: Track | null = null;
+let pendingInstantPlayReq: {
+  reqId: number;
+  tempId: number;
+  spotifyId: string;
+  title: string;
+  artist: string;
+  autoPlay: boolean;
+} | null = null;
+
+function matchesInstantTrack(
+  t: Track | null | undefined,
+  spotifyId: string,
+  realTrack: Track
+): boolean {
+  if (!t || !realTrack) return false;
+  if (realTrack.id > 0 && t.id === realTrack.id) return true;
+  if (spotifyId && t.spotify_id && t.spotify_id === spotifyId) return true;
+  if (realTrack.spotify_id && t.spotify_id && t.spotify_id === realTrack.spotify_id) return true;
+  return (
+    (t.title || '').toLowerCase().trim() === (realTrack.title || '').toLowerCase().trim() &&
+    (t.artist || '').toLowerCase().trim() === (realTrack.artist || '').toLowerCase().trim()
+  );
+}
+
+function replaceTrackInList(list: Track[], matchFn: (t: Track) => boolean, replacement: Track): Track[] {
+  if (!Array.isArray(list) || list.length === 0) return [replacement];
+  let replaced = false;
+  const next = list.map((t) => {
+    if (matchFn(t)) {
+      replaced = true;
+      return replacement;
+    }
+    return t;
+  });
+  return replaced ? next : list;
+}
+
 let lastStudioReloadTrackId = 0;
 let lastStudioReloadAt = 0;
 
@@ -2499,23 +2646,28 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
       }
     }
 
-    // Seamless transition from Deezer preview to full downloaded studio track
+    // Seamless transition from Deezer preview to full downloaded studio track (preserving active queue)
     if (
       get().currentTrack?.isPreview &&
       downloadedInstantTrack &&
+      matchesInstantTrack(get().currentTrack, downloadedInstantTrack.spotify_id || '', downloadedInstantTrack) &&
       cur >= 25 &&
       !audio.paused
     ) {
       const savedTime = cur;
-      const nextTrack = downloadedInstantTrack;
+      const nextTrack: Track = { ...downloadedInstantTrack, isPreview: false, isExternal: false, is_downloaded: 1 };
+      const curTr = get().currentTrack;
       downloadedInstantTrack = null;
       onPreviewUpgradedToFull(nextTrack);
       const q = resolveEffectiveStreamQuality(get().streamQualityPref);
       const fmt = getPreferredStreamFormat();
+      const matcher = (t: Track) =>
+        (curTr ? t.id === curTr.id : false) || matchesInstantTrack(t, nextTrack.spotify_id || '', nextTrack);
       set({
-        currentTrack: { ...nextTrack, isPreview: false },
+        currentTrack: nextTrack,
         duration: (nextTrack.duration_ms || 180000) / 1000,
-        queue: [nextTrack],
+        queue: replaceTrackInList(get().queue, matcher, nextTrack),
+        originalQueue: replaceTrackInList(get().originalQueue, matcher, nextTrack),
         activeStreamQuality: q,
       });
       setInternalSrcChange(true);
@@ -2592,17 +2744,25 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
       useSyncStore.setState({ isLocalActive: true });
     }
 
-    // If instant preview ended and full track has finished downloading on server
-    if (get().currentTrack?.isPreview && downloadedInstantTrack) {
-      const nextTrack = downloadedInstantTrack;
+    // If instant preview ended and full track has finished downloading on server (preserving active queue)
+    if (
+      get().currentTrack?.isPreview &&
+      downloadedInstantTrack &&
+      matchesInstantTrack(get().currentTrack, downloadedInstantTrack.spotify_id || '', downloadedInstantTrack)
+    ) {
+      const nextTrack: Track = { ...downloadedInstantTrack, isPreview: false, isExternal: false, is_downloaded: 1 };
+      const curTr = get().currentTrack;
       downloadedInstantTrack = null;
       onPreviewUpgradedToFull(nextTrack);
       const q = resolveEffectiveStreamQuality(get().streamQualityPref);
       const fmt = getPreferredStreamFormat();
+      const matcher = (t: Track) =>
+        (curTr ? t.id === curTr.id : false) || matchesInstantTrack(t, nextTrack.spotify_id || '', nextTrack);
       set({
-        currentTrack: { ...nextTrack, isPreview: false },
+        currentTrack: nextTrack,
         duration: (nextTrack.duration_ms || 180000) / 1000,
-        queue: [nextTrack],
+        queue: replaceTrackInList(get().queue, matcher, nextTrack),
+        originalQueue: replaceTrackInList(get().originalQueue, matcher, nextTrack),
         activeStreamQuality: q,
       });
       setInternalSrcChange(true);
@@ -3446,6 +3606,12 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
 
       const frozenPipeline = wasFrozenSinceLastPlay;
       wasFrozenSinceLastPlay = false;
+      if (currentTrack.id <= 0 && !audio.getAttribute('src')) {
+        set({ isPlaying: true });
+        startPlaybackForTrack(currentTrack, 0, true);
+        return;
+      }
+
       const isBroken = !audio.src ||
         audio.error !== null ||
         audio.networkState === HTMLMediaElement.NETWORK_NO_SOURCE ||
@@ -4148,63 +4314,67 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
     },
 
     handleInstantTrackDownloaded: (spotifyId: string, realTrack: Track) => {
-      downloadedInstantTrack = realTrack;
+      const normalizedReal: Track = { ...realTrack, is_downloaded: 1, isExternal: false };
       const { currentTrack, likedTrackIds, queue, originalQueue } = get();
-      const prevTempId = currentTrack?.id;
+      const isCurrentMatch = matchesInstantTrack(currentTrack, spotifyId, normalizedReal);
+      const prevTempId = isCurrentMatch ? currentTrack?.id : undefined;
       const wasLikedWhilePending = Boolean(
         (prevTempId && prevTempId < 0 && likedTrackIds.includes(prevTempId)) ||
-          likedTrackIds.includes(realTrack.id)
+          likedTrackIds.includes(normalizedReal.id)
       );
 
-      if (
-        currentTrack &&
-        (currentTrack.spotify_id === spotifyId ||
-          currentTrack.id < 0 ||
-          (currentTrack.title.toLowerCase() === realTrack.title.toLowerCase() &&
-            currentTrack.artist.toLowerCase() === realTrack.artist.toLowerCase()))
-      ) {
-        const updatedQueue =
-          queue.length > 1
-            ? queue.map((t) =>
-                t.id === currentTrack.id ||
-                t.spotify_id === spotifyId ||
-                (t.title.toLowerCase() === realTrack.title.toLowerCase() &&
-                  t.artist.toLowerCase() === realTrack.artist.toLowerCase())
-                  ? realTrack
-                  : t
-              )
-            : [realTrack];
+      const matcher = (t: Track) => matchesInstantTrack(t, spotifyId, normalizedReal);
+      const updatedQueue = queue.length > 0 ? replaceTrackInList(queue, matcher, normalizedReal) : queue;
+      const updatedOrigQueue =
+        originalQueue.length > 0 ? replaceTrackInList(originalQueue, matcher, normalizedReal) : originalQueue;
 
-        const updatedOrigQueue =
-          originalQueue.length > 1
-            ? originalQueue.map((t) =>
-                t.id === currentTrack.id ||
-                t.spotify_id === spotifyId ||
-                (t.title.toLowerCase() === realTrack.title.toLowerCase() &&
-                  t.artist.toLowerCase() === realTrack.artist.toLowerCase())
-                  ? realTrack
-                  : t
-              )
-            : updatedQueue;
+      // Check if this track was waiting on a no-preview background download
+      const isPendingStart = Boolean(
+        pendingInstantPlayReq &&
+          pendingInstantPlayReq.reqId === currentPlayRequestId &&
+          (pendingInstantPlayReq.tempId === currentTrack?.id ||
+            (spotifyId && pendingInstantPlayReq.spotifyId === spotifyId) ||
+            (pendingInstantPlayReq.title.toLowerCase().trim() === normalizedReal.title.toLowerCase().trim() &&
+              pendingInstantPlayReq.artist.toLowerCase().trim() === normalizedReal.artist.toLowerCase().trim()))
+      );
 
+      if (isPendingStart && pendingInstantPlayReq) {
+        const autoPlay = pendingInstantPlayReq.autoPlay;
+        pendingInstantPlayReq = null;
+        downloadedInstantTrack = null;
+        set({
+          currentTrack: { ...normalizedReal, isPreview: false },
+          duration: (normalizedReal.duration_ms || 180000) / 1000,
+          queue: updatedQueue.length > 0 ? updatedQueue : [normalizedReal],
+          originalQueue: updatedOrigQueue.length > 0 ? updatedOrigQueue : [normalizedReal],
+        });
+        updateMediaSession(normalizedReal);
+        startPlaybackForTrack(normalizedReal, 0, autoPlay);
+      } else if (isCurrentMatch && currentTrack) {
+        downloadedInstantTrack = normalizedReal;
         set({
           currentTrack: {
-            ...realTrack,
+            ...normalizedReal,
             isPreview: Boolean(currentTrack.isPreview),
           },
-          duration: (realTrack.duration_ms || 180000) / 1000,
+          duration: (normalizedReal.duration_ms || 180000) / 1000,
+          queue: updatedQueue.length > 0 ? updatedQueue : [normalizedReal],
+          originalQueue: updatedOrigQueue.length > 0 ? updatedOrigQueue : [normalizedReal],
+        });
+        updateMediaSession(normalizedReal);
+      } else if (updatedQueue !== queue || updatedOrigQueue !== originalQueue) {
+        set({
           queue: updatedQueue,
           originalQueue: updatedOrigQueue,
         });
-        updateMediaSession(realTrack);
       }
 
       // If the user liked this track while it was still downloading on the server (or it's already in likedTrackIds),
       // persist the real track ID to the server and cache the newly downloaded MP3 for offline playback!
-      if (wasLikedWhilePending && realTrack && realTrack.id > 0) {
+      if (wasLikedWhilePending && normalizedReal && normalizedReal.id > 0) {
         const cleanedIds = get().likedTrackIds.filter((id) => id > 0 && id !== prevTempId);
         set({ likedTrackIds: cleanedIds });
-        get().toggleLikeTrack(realTrack.id, realTrack, true).catch(() => {});
+        get().toggleLikeTrack(normalizedReal.id, normalizedReal, true).catch(() => {});
       } else if (
         realTrack &&
         realTrack.id > 0 &&

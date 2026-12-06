@@ -14,10 +14,12 @@ import { Home } from './pages/Home';
 import { PlaylistView } from './pages/PlaylistView';
 import { SearchImport } from './pages/SearchImport';
 import { LikedSongs } from './pages/LikedSongs';
+import { ArtistView } from './pages/ArtistView';
 import { Settings } from './pages/Settings';
 import { Login } from './pages/Login';
 import { Register } from './pages/Register';
 import { usePlayerStore } from './store/playerStore';
+import { useNavigationStore } from './store/navigationStore';
 import { useOfflineStore } from './store/offlineStore';
 import { ToastContainer } from './components/ToastContainer';
 import { ConfirmModal } from './components/ConfirmModal';
@@ -41,6 +43,7 @@ export const App: React.FC = () => {
 
   const [currentTab, setCurrentTab] = useState(getInitialTab);
   const [selectedPlaylistId, setSelectedPlaylistId] = useState<number | null>(null);
+  const [selectedArtistName, setSelectedArtistName] = useState<string | null>(null);
   const [playlists, setPlaylists] = useState<Playlist[]>(() => {
     const cached = getAllPlaylistsCache();
     return cached.length > 0 ? cached : getAllOfflinePlaylists();
@@ -59,6 +62,56 @@ export const App: React.FC = () => {
   useEffect(() => {
     modalsRef.current = { showCreateModal, isQueueOpen };
   }, [showCreateModal, isQueueOpen]);
+
+  const navStateRef = useRef({ currentTab, selectedPlaylistId, selectedArtistName });
+  useEffect(() => {
+    navStateRef.current = { currentTab, selectedPlaylistId, selectedArtistName };
+  }, [currentTab, selectedPlaylistId, selectedArtistName]);
+
+  useEffect(() => {
+    useNavigationStore.getState().registerOpenArtistHandler((artistName: string) => {
+      const clean = String(artistName || '').trim();
+      if (!clean) return;
+      const playerStore = usePlayerStore.getState();
+      const wasFullOpen = playerStore.isFullPlayerOpen;
+      if (wasFullOpen) {
+        playerStore.setFullPlayerOpen(false);
+      }
+      if (playerStore.isQueueOpen) {
+        playerStore.setQueueOpen(false);
+      }
+
+      const cur = navStateRef.current;
+      const isSameArtist =
+        cur.currentTab === 'artist' &&
+        (cur.selectedArtistName || '').toLowerCase() === clean.toLowerCase();
+
+      if (isSameArtist) {
+        if (wasFullOpen && window.history.state?.isFullPlayer) {
+          window.history.back();
+        }
+        return;
+      }
+
+      setCurrentTab('artist');
+      setSelectedPlaylistId(null);
+      setSelectedArtistName(clean);
+
+      if (wasFullOpen && window.history.state?.isFullPlayer) {
+        window.history.replaceState(
+          { tab: 'artist', playlistId: null, artistName: clean, isFullPlayer: false },
+          '',
+          '/'
+        );
+      } else {
+        window.history.pushState(
+          { tab: 'artist', playlistId: null, artistName: clean, isFullPlayer: false },
+          '',
+          '/'
+        );
+      }
+    });
+  }, []);
 
   useEffect(() => {
     // Intercept OAuth callback if intercepted by Service Worker
@@ -130,7 +183,7 @@ export const App: React.FC = () => {
     if (isFullPlayerOpen) {
       if (!window.history.state?.isFullPlayer) {
         window.history.pushState(
-          { tab: currentTab, playlistId: selectedPlaylistId, isFullPlayer: true },
+          { tab: currentTab, playlistId: selectedPlaylistId, artistName: selectedArtistName, isFullPlayer: true },
           '',
           '/'
         );
@@ -164,9 +217,11 @@ export const App: React.FC = () => {
       if (state && typeof state.tab === 'string') {
         setCurrentTab(state.tab);
         setSelectedPlaylistId(state.playlistId ?? null);
+        setSelectedArtistName(state.artistName ?? null);
       } else {
         setCurrentTab('home');
         setSelectedPlaylistId(null);
+        setSelectedArtistName(null);
       }
     };
 
@@ -174,15 +229,21 @@ export const App: React.FC = () => {
     return () => window.removeEventListener('popstate', handlePopState);
   }, []);
 
-  const navigateTo = (tab: string, playlistId: number | null = null, push: boolean = true) => {
-    if (tab === currentTab && playlistId === selectedPlaylistId) return;
+  const navigateTo = (
+    tab: string,
+    playlistId: number | null = null,
+    push: boolean = true,
+    artistName: string | null = null
+  ) => {
+    if (tab === currentTab && playlistId === selectedPlaylistId && artistName === selectedArtistName) return;
 
     setCurrentTab(tab);
     setSelectedPlaylistId(playlistId);
+    setSelectedArtistName(artistName);
 
     if (push) {
       window.history.pushState(
-        { tab, playlistId, isFullPlayer: false },
+        { tab, playlistId, artistName, isFullPlayer: false },
         '',
         '/'
       );
@@ -215,10 +276,15 @@ export const App: React.FC = () => {
       return;
     }
 
-    if (window.history.state && (window.history.state.tab !== 'home' || window.history.state.playlistId !== null)) {
+    if (
+      window.history.state &&
+      (window.history.state.tab !== 'home' ||
+        window.history.state.playlistId !== null ||
+        Boolean(window.history.state.artistName))
+    ) {
       window.history.back();
-    } else if (currentTab !== 'home' || selectedPlaylistId !== null) {
-      navigateTo('home', null, true);
+    } else if (currentTab !== 'home' || selectedPlaylistId !== null || selectedArtistName !== null) {
+      navigateTo('home', null, true, null);
     }
   };
 

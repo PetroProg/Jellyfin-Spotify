@@ -7,6 +7,7 @@ import {
 import { usePlayerStore } from '../store/playerStore';
 import { useSyncStore } from '../store/syncStore';
 import { AddToPlaylistModal } from './AddToPlaylistModal';
+import { ArtistLinks } from './ArtistLinks';
 import { toast } from '../store/toastStore';
 import { useI18nStore } from '../store/i18nStore';
 import { formatQualityLabel, getPreferredStreamFormat } from '../utils/networkQuality';
@@ -127,7 +128,7 @@ export const DesktopPlayer: React.FC<DesktopPlayerProps> = ({ onToggleQueue }) =
         </div>
         <div className="min-w-0 flex-1">
           <h4 className="text-sm font-semibold text-cat-text truncate">{currentTrack.title}</h4>
-          <p className="text-xs text-cat-subtext0 truncate mt-0.5">{currentTrack.artist}</p>
+          <p className="text-xs text-cat-subtext0 truncate mt-0.5"><ArtistLinks artist={currentTrack.artist} /></p>
         </div>
         <div className="flex items-center gap-0.5 shrink-0">
           <button

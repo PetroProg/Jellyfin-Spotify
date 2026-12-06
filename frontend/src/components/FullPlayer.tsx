@@ -7,6 +7,7 @@ import {
 import { usePlayerStore } from '../store/playerStore';
 import { useSyncStore } from '../store/syncStore';
 import { AddToPlaylistModal } from './AddToPlaylistModal';
+import { ArtistLinks } from './ArtistLinks';
 import { toast } from '../store/toastStore';
 import { useI18nStore } from '../store/i18nStore';
 import { formatQualityLabel, getPreferredStreamFormat } from '../utils/networkQuality';
@@ -170,7 +171,7 @@ export const FullPlayer: React.FC = () => {
             {currentTrack.title}
           </h2>
           <p className="text-base text-cat-subtext0 truncate mt-1">
-            {currentTrack.artist}
+            <ArtistLinks artist={currentTrack.artist} />
           </p>
         </div>
         <div className="flex items-center gap-1 shrink-0">

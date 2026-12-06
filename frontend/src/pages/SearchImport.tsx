@@ -21,6 +21,7 @@ import {
 import { DownloadJob, Track, SpotifySearchResult } from '../types';
 import { apiRequest } from '../api/client';
 import { TrackRow } from '../components/TrackRow';
+import { ArtistLinks } from '../components/ArtistLinks';
 import { ContextMenu } from '../components/ContextMenu';
 import { AddToPlaylistModal } from '../components/AddToPlaylistModal';
 import { usePlayerStore } from '../store/playerStore';
@@ -672,7 +673,7 @@ export const SearchImport: React.FC<SearchImportProps> = ({ onOpenPlaylist, onBa
                                 {st.title}
                               </h4>
                               <p className="text-[11px] sm:text-xs text-cat-subtext0 truncate mt-0.5">
-                                {st.artist} {st.album ? `• ${st.album}` : ''}
+                                <ArtistLinks artist={st.artist} stopPropagation />{st.album ? ` • ${st.album}` : ''}
                               </p>
                             </div>
                           </div>
