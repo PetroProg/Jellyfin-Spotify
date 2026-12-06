@@ -453,6 +453,14 @@ export const App: React.FC = () => {
 
           {currentTab === 'liked' && <LikedSongs onBack={handleBack} />}
 
+          {currentTab === 'artist' && selectedArtistName && (
+            <ArtistView
+              key={selectedArtistName}
+              artistName={selectedArtistName}
+              onBack={handleBack}
+            />
+          )}
+
           {currentTab === 'settings' && <Settings onBack={handleBack} />}
         </main>
       </div>
