@@ -1,229 +1,224 @@
-<div align="center">
+# Jellyfy (Jellyfin-Spotify)
 
-# 🎵 Jellyfy (Jellyfin-Spotify)
-### *Self-Hosted Music Streaming with Spotify Aesthetics & Catppuccin Mocha Palette*
+Self-hosted music streaming platform built on Jellyfin, combining a Fastify/SQLite backend, adaptive Opus transcoding, multi-source catalog discovery, and an installable React 18 PWA client.
 
-[![TypeScript](https://img.shields.io/badge/TypeScript-007ACC?style=for-the-badge&logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
-[![React](https://img.shields.io/badge/React_18-20232A?style=for-the-badge&logo=react&logoColor=61DAFB)](https://react.dev/)
-[![Fastify](https://img.shields.io/badge/Fastify-000000?style=for-the-badge&logo=fastify&logoColor=white)](https://fastify.dev/)
-[![Tailwind CSS](https://img.shields.io/badge/Tailwind_CSS-38B2AC?style=for-the-badge&logo=tailwind-css&logoColor=white)](https://tailwindcss.com/)
-[![Jellyfin](https://img.shields.io/badge/Jellyfin_Core-00A4DC?style=for-the-badge&logo=jellyfin&logoColor=white)](https://jellyfin.org/)
-[![Catppuccin](https://img.shields.io/badge/Theme-Catppuccin_Mocha-CBA6F7?style=for-the-badge)](https://catppuccin.com/)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg?style=for-the-badge)](LICENSE)
-
-</div>
+[![TypeScript](https://img.shields.io/badge/TypeScript-5.5-3178C6?style=flat-square)](https://www.typescriptlang.org/)
+[![React](https://img.shields.io/badge/React-18-20232A?style=flat-square)](https://react.dev/)
+[![Fastify](https://img.shields.io/badge/Fastify-4-000000?style=flat-square)](https://fastify.dev/)
+[![SQLite](https://img.shields.io/badge/SQLite-WAL-003B57?style=flat-square)](https://www.sqlite.org/)
+[![Docker](https://img.shields.io/badge/Docker-Compose-2496ED?style=flat-square)](https://www.docker.com/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-4B5563?style=flat-square)](LICENSE)
 
 ---
 
-## 🌟 Overview
+## Overview
 
-**Jellyfy** is a modern, lightweight, self-hosted cloud music streaming service designed as an open-source Spotify alternative. It bridges the gap between private media storage and seamless cloud music consumption, featuring a sleek **Catppuccin Mocha** user interface, instant background playback, one-click playlist imports, and high-performance direct audio streaming.
+Jellyfy provides a self-hosted audio streaming service and web player backed by a local Jellyfin media library. It is designed for low-overhead continuous operation in containerized home-server environments, supporting both direct byte-range playback and adaptive server-side transcoding for constrained mobile connections.
 
-Engineered with resource efficiency in mind, **Jellyfy** runs smoothly even on ultra-low-power home servers (such as dual-core Intel Celeron / Raspberry Pi) without CPU transcoding bottlenecks.
-
----
-
-## ✨ Features
-
-- 🎨 **Catppuccin Mocha Aesthetic**: Beautiful, distraction-free dark interface with smooth micro-interactions across desktop and mobile.
-- 📱 **Installable Progressive Web App (PWA)**:
-  - Add to Home Screen on iOS & Android with standalone app experience.
-  - Native lock screen & notification controls via the **Web MediaSession API**.
-  - Service worker background caching and instant cache invalidation upon updates.
-- ⚡ **Direct Stream (Zero Transcoding)**:
-  - Pure direct streaming with HTTP range requests (`Accept-Ranges: bytes`).
-  - Near-zero CPU utilization — keeps your home server cool and responsive.
-- 📥 **Spotify Playlist & Track Import**:
-  - Automatically fetches metadata, tracklists, high-resolution cover arts, and official albums.
-  - Non-blocking, low-priority background downloads (`nice -n 19`, `ionice class 3`) that prevent system stalls.
-  - Intelligent resume capability for paused or interrupted jobs.
-- 💖 **Liked Songs & Dynamic Playlists**:
-  - Instant optimistic heart-toggles across desktop & mobile player interfaces.
-  - Spotify-style playlist manager: create playlists, customize covers, and assign tracks with one click.
-  - Sort tracks by title, artist, album, date added, or duration.
-- 🔀 **Smart Shuffle & Recommendation Engine**:
-  - Automatically enqueues context-aware artist recommendations when the playlist finishes.
-  - Per-device persistent volume state and playback controls.
-- 🚫 **Blacklist Management**:
-  - Flag tracks with *"Never Play Again"* directly from context menus, with full overview in Settings.
-- 👥 **Multi-User Support**:
-  - Secure JWT-based authentication with bcrypt hashing.
-  - Isolated libraries, favorites, and playlists for each user.
-- 🔒 **Tailscale & Remote Access Ready**:
-  - Works out of the box behind Tailscale HTTPS (`*.ts.net`) or reverse proxies (Nginx, Caddy, Traefik).
+The platform integrates local library management with external catalog metadata (Deezer, iTunes, Spotify) and throttled background acquisition via `yt-dlp` and `ffmpeg`, exposing a unified playback queue across local and on-demand tracks.
 
 ---
 
-## 🏗️ Architecture & Tech Stack
+## Core Capabilities
 
-```
-┌────────────────────────────────────────────────────────┐
-│                   React 18 PWA Client                   │
-│   (Vite, TailwindCSS Catppuccin Mocha, Zustand, PWA)   │
-└──────────────────────────┬─────────────────────────────┘
-                           │ HTTP / REST & Streaming
-┌──────────────────────────▼─────────────────────────────┐
-│                 Fastify Backend Service                 │
-│         (Node.js 20, better-sqlite3 WAL, JWT)          │
-├──────────────────────────┬─────────────────────────────┤
-│   yt-dlp + ffmpeg Worker │    Spotify Web API Sync     │
-│    (Throttled Nice-19)   │    (OEmbed + Metadata API)  │
-└────────────┬─────────────┴──────────────┬──────────────┘
-             │                            │
-             ▼                            ▼
-┌──────────────────────────┐  ┌──────────────────────────┐
-│      Music Storage       │  │      Jellyfin Core       │
-│      (/app/music)        │  │     (Audio Library)      │
-└──────────────────────────┘  └──────────────────────────┘
+### Audio Streaming and Playback
+- **Direct Streaming**: HTTP byte-range delivery (`Accept-Ranges: bytes`) with zero-copy ID3v2 header stripping for minimal latency.
+- **Adaptive Opus Transcoding**: On-the-fly `Ogg/Opus` transcoding with decoupled file-tailing, disk-backed caching, and immediate abort on track switch.
+- **Client Stream Optimization**: Client-side LRU smart stream cache, bandwidth-aware bitrate selection, and seamless preview-to-full-track upgrades during on-demand playback.
+- **Mobile PWA Reliability**: Web MediaSession integration, background/Bluetooth resume handling, Chrome `FREEZE` recovery, prompt-based Service Worker updates (`registerType: 'prompt'`), and a rolling 10-minute playback diagnostics log.
+- **Audio Controls**: Built-in equalizer, persistent per-device playback state, and automatic skipping of unavailable media.
+
+### Catalog, Discovery, and Artist Profiles
+- **Multi-Source Search**: Parallel querying across Deezer, iTunes, and Spotify with variant-aware YouTube matching and Studio Master replacement.
+- **Artist Pages**: Clickable artist links across player, queue, search, and playlist views, displaying combined local and external catalogs, paginated top tracks, lazy-loaded discographies, and similar artists.
+- **Unified Playback Queue**: Seamless playback of local library items and external tracks with on-demand background download (`play-instant`).
+- **Priority Download Scheduler**: Deduplicated, low-priority `yt-dlp`/`ffmpeg` worker queue with resume support.
+
+### Playlists, Daily Mix, and Recommendations
+- **Playlist Management**: Custom playlists, auto-generated genre/style cover artwork, track sorting, and optimistic offline-capable mutations backed by a background outbox queue.
+- **Nightly Daily Mix**: Scheduled automated mix generation with duplicate filtering and track backfill.
+- **Recommendation Engine**: Multi-level scoring using playlist genre profile, artist metadata, related-artist graphs, and language filtering.
+- **Library Controls and Analytics**: Per-user track blacklisting and in-app listening history analytics with non-destructive visual reset.
+
+### Multi-User and Synchronization
+- **Isolated User Accounts**: JWT-based authentication with `bcrypt` password hashing and per-user libraries, favorites, playlists, and statistics.
+- **Cross-Device Sync**: Real-time playback state synchronization and device selection over WebSockets.
+- **Offline Support and Localization**: Client-side offline track storage and multi-language interface support.
+
+---
+
+## Architecture
+
+```text
++----------------------------------------------------------------------+
+|                         React 18 PWA Client                          |
+|  Vite | Tailwind CSS (Catppuccin Mocha) | Zustand | Stream LRU Cache |
++----------------------------------+-----------------------------------+
+                                   | HTTP/REST, Range/Opus Stream, WS
++----------------------------------v-----------------------------------+
+|                       Fastify Backend (Node 20)                      |
+|      JWT Auth | SQLite (WAL) | Brotli/Gzip | WS Sync | Scheduler     |
++-----------------+----------------------------------+-----------------+
+| Stream & Audio  | Acquisition & Metadata           | Media Server    |
+| - Direct Range  | - Priority yt-dlp/ffmpeg Queue   | - Jellyfin Core |
+| - Opus Tailer   | - Deezer / iTunes / Spotify API  | - Library Sync  |
++--------+--------+----------------+-----------------+--------+--------+
+         |                         |                          |
+         v                         v                          v
+  +--------------+        +----------------+         +----------------+
+  | /app/data    |        | /app/music     |         | Jellyfin       |
+  | SQLite & LRU |        | Audio Storage  |         | (:8096)        |
+  +--------------+        +----------------+         +----------------+
 ```
 
 | Layer | Technologies |
 |---|---|
-| **Frontend** | React 18, TypeScript, Vite, Tailwind CSS, Lucide Icons, Zustand |
-| **Backend** | Node.js 20, Fastify, `@fastify/jwt`, `better-sqlite3` (WAL mode) |
-| **Audio & Media** | `yt-dlp`, `ffmpeg`, Native HTML5 Audio, Web MediaSession |
-| **Media Server** | Jellyfin (Headless Direct Play audio backend) |
-| **Containerization** | Docker, Docker Compose (Alpine-based multi-stage builds) |
+| **Frontend** | React 18, TypeScript, Vite, `vite-plugin-pwa`, Tailwind CSS, Zustand, Lucide Icons |
+| **Backend** | Node.js 20, Fastify 4, `@fastify/jwt`, `@fastify/compress`, `better-sqlite3` (WAL), `ws`, `undici` |
+| **Media Pipeline** | `ffmpeg`, `yt-dlp`, HTML5 Audio, WebAudio API, Web MediaSession API |
+| **Media Core** | Jellyfin (pinned release image, optional VAAPI hardware acceleration) |
+| **Infrastructure** | Docker, Docker Compose (multi-stage Alpine build, non-root runtime) |
 
 ---
 
-## 🚀 Quick Start
+## Deployment
 
-### 1. Prerequisites
-- [Docker](https://docs.docker.com/get-docker/) & [Docker Compose](https://docs.docker.com/compose/)
-- (Optional) [Tailscale](https://tailscale.com/) for zero-config encrypted remote access
+### Prerequisites
+- Docker and Docker Compose
+- Reverse proxy or Tailscale (recommended for HTTPS and PWA installation)
 
-### 2. Clone the Repository
+### 1. Clone and Configure Environment
+
 ```bash
 git clone https://github.com/PetroProg/Jellyfin-Spotify.git
 cd Jellyfin-Spotify
+cp .env.example .env
+chmod 600 .env
 ```
 
-### 3. Docker Compose Setup
+Edit `.env` and set a strong random `JWT_SECRET` along with any optional integration keys:
 
-Review and adjust `docker-compose.yml` if needed:
+| Variable | Required | Description |
+|---|---|---|
+| `PORT` | No | Backend HTTP port (default: `5050`) |
+| `NODE_ENV` | No | Runtime mode (default: `production`) |
+| `DB_PATH` | No | SQLite database path inside container (default: `/app/data/app.db`) |
+| `MUSIC_DIR` | No | Audio library directory inside container (default: `/app/music`) |
+| `JWT_SECRET` | Yes | Secret key used to sign JWT session tokens |
+| `JELLYFIN_URL` | No | Internal Jellyfin base URL (default: `http://jellyfin:8096`) |
+| `JELLYFIN_PUBLIC_URL` | No | External Jellyfin URL exposed to clients |
+| `JELLYFIN_API_KEY` | No | Jellyfin API key for library synchronization |
+| `SPOTIFY_CLIENT_ID` | No | Optional Spotify Web API Client ID for enhanced metadata |
+| `SPOTIFY_CLIENT_SECRET` | No | Optional Spotify Web API Client Secret |
 
-```yaml
-version: '3.8'
+### 2. Review `docker-compose.yml`
 
-services:
-  jellyfin:
-    image: jellyfin/jellyfin:latest
-    container_name: jellyfin-audio
-    restart: unless-stopped
-    ports:
-      - "8096:8096"
-    volumes:
-      - ./data/jellyfin/config:/config
-      - ./data/jellyfin/cache:/cache
-      - ./music:/music:ro
-    environment:
-      - JELLYFIN_FFmpeg__AllowTranscoding=false
-    deploy:
-      resources:
-        limits:
-          memory: 450M
+Before starting the stack, adjust host-specific bindings in `docker-compose.yml` to match your server:
+- Port bindings: `app` binds to `127.0.0.1:5050` by default; `jellyfin` binds to explicit host interfaces rather than `0.0.0.0`.
+- Optional hardware acceleration: update or remove `/dev/dri/renderD128` and `group_add` under `jellyfin` if VAAPI is not used on the host.
 
-  app:
-    build:
-      context: .
-      dockerfile: Dockerfile
-    container_name: jellyfin-spotify-app
-    restart: unless-stopped
-    ports:
-      - "5050:5050"
-    volumes:
-      - ./data:/app/data
-      - ./music:/app/music
-    environment:
-      - NODE_ENV=production
-      - PORT=5050
-      - DB_PATH=/app/data/app.db
-      - MUSIC_DIR=/app/music
-      - JELLYFIN_URL=http://jellyfin:8096
-      - JWT_SECRET=change-this-to-a-secure-random-secret
-    depends_on:
-      - jellyfin
-    deploy:
-      resources:
-        limits:
-          memory: 250M
-```
+### 3. Build and Start
 
-### 4. Build and Run
 ```bash
 docker compose up -d --build
 ```
 
-The application will be accessible at:
-👉 **`http://<SERVER_IP>:5050`**
+Verify container health:
 
----
+```bash
+docker compose ps
+```
 
-## 🔑 Spotify Web API Integration (Optional)
+The web interface is served locally at `http://127.0.0.1:5050`.
 
-Jellyfy parses public Spotify playlists **out of the box** without any API keys. 
+### 4. HTTPS / Remote Access (Tailscale Serve)
 
-To enable enhanced metadata lookups and official recommendations:
-1. Go to the [Spotify Developer Dashboard](https://developer.spotify.com/dashboard).
-2. Click **Create App** (e.g. name it `Jellyfy-Music`).
-3. Copy your **Client ID** and **Client Secret**.
-4. In the Jellyfy web interface, open **Settings** (`Настройки`) and paste your credentials.
-
----
-
-## 🔒 Remote Access via Tailscale HTTPS
-
-To expose the web player securely over Tailscale with automated valid SSL certificates:
+PWA installation and Web MediaSession features require a secure context (HTTPS). To publish the loopback port over Tailscale:
 
 ```bash
 tailscale serve --bg --https=10443 http://127.0.0.1:5050
 ```
 
-Now you can access your music player on any device in your Tailnet:
-`https://<node-name>.<tailnet-domain>.ts.net:10443`
+Access the application at `https://<node-name>.<tailnet-domain>.ts.net:10443`. Alternatively, terminate TLS in front of `127.0.0.1:5050` using Nginx, Caddy, or Traefik with WebSocket upgrade support enabled.
+
+### 5. Spotify Web API (Optional)
+
+Public Spotify playlists are parsed without credentials. For extended metadata lookups, create an application in the [Spotify Developer Dashboard](https://developer.spotify.com/dashboard) and configure `SPOTIFY_CLIENT_ID` and `SPOTIFY_CLIENT_SECRET` either in `.env` or via the in-app **Settings** view.
 
 ---
 
-## 📂 Project Structure
+## Security Model
 
-```
+- **Non-Root Container**: The application container runs as the unprivileged `node` user (`USER node`) with bounded Node.js heap (`--max-old-space-size=512`) and container memory limits.
+- **Secret Management**: Runtime secrets (`JWT_SECRET`, API keys) are loaded from `.env` (excluded from Git) and never hardcoded in source or Compose definitions.
+- **Network Isolation**: The application port (`5050`) is bound exclusively to `127.0.0.1` for reverse-proxy or Tailscale exposure; Jellyfin (`8096`) is scoped to explicit local/VPN interfaces.
+- **Input and Storage Hardening**: Parameterized SQLite queries, rate limiting, WebSocket message validation, SSRF guards on external metadata/URL fetches, and path-traversal protection on audio and artwork endpoints.
+
+---
+
+## Project Structure
+
+```text
 Jellyfin-Spotify/
 ├── backend/
 │   ├── src/
-│   │   ├── db.ts             # SQLite schema and WAL configuration
-│   │   ├── downloader.ts     # Throttled yt-dlp download queue
-│   │   ├── jellyfin.ts       # Jellyfin API sync helpers
-│   │   ├── spotify.ts        # Spotify API and oEmbed scraping
-│   │   ├── recommendations.ts# Artist-based smart recommendations
-│   │   └── index.ts          # Fastify REST endpoints & streaming
+│   │   ├── index.ts             # Fastify server, REST routes, streaming endpoints
+│   │   ├── db.ts                # SQLite schema, migrations, WAL pragmas, indexes
+│   │   ├── authSecret.ts        # JWT secret resolution and validation
+│   │   ├── transcoder.ts        # Decoupled file-tailing Ogg/Opus transcoder
+│   │   ├── streamOptimizer.ts   # Zero-copy ID3v2 header stripping
+│   │   ├── downloader.ts        # Priority yt-dlp/ffmpeg download scheduler
+│   │   ├── artistService.ts     # Artist profiles, discographies, catalog merge
+│   │   ├── recommendations.ts   # Multi-level genre/artist/language scoring
+│   │   ├── dailyMix.ts          # Daily Mix builder and backfill logic
+│   │   ├── nightlyScheduler.ts  # Scheduled background maintenance and mixes
+│   │   ├── spotify.ts           # Spotify/Deezer/iTunes metadata integration
+│   │   ├── jellyfin.ts          # Jellyfin API client and library sync
+│   │   ├── sync.ts              # Cross-device WebSocket playback sync
+│   │   ├── listeningStats.ts    # Listening history aggregation
+│   │   ├── playlistCover.ts     # Automated playlist cover generation
+│   │   └── notify.ts            # Admin notification helper
 │   ├── package.json
 │   └── tsconfig.json
 ├── frontend/
 │   ├── src/
-│   │   ├── api/              # API HTTP client
-│   │   ├── components/       # UI components (Players, Modals, Menus)
-│   │   ├── pages/            # Views (Home, Playlists, Liked, Settings)
-│   │   ├── store/            # Zustand player and auth stores
-│   │   ├── types.ts          # TypeScript type definitions
-│   │   ├── App.tsx           # Main application routing & shell
-│   │   └── main.tsx
-│   ├── tailwind.config.js    # Catppuccin color scheme configuration
-│   ├── vite.config.ts        # Vite PWA build configuration
+│   │   ├── api/                 # Typed HTTP client
+│   │   ├── components/          # Players, Queue, Equalizer, ArtistLinks, Modals
+│   │   ├── pages/               # Home, ArtistView, PlaylistView, LikedSongs, SearchImport, Settings
+│   │   ├── store/               # Zustand stores (player, auth, sync, navigation, offline, i18n)
+│   │   ├── utils/               # Stream cache, offline/outbox sync, network quality, diagnostics
+│   │   ├── types.ts             # Shared frontend type definitions
+│   │   ├── App.tsx              # Application shell and view routing
+│   │   └── main.tsx             # Entry point
+│   ├── tailwind.config.js
+│   ├── vite.config.ts           # Vite and VitePWA configuration
 │   └── package.json
-├── docker-compose.yml
 ├── Dockerfile
+├── docker-compose.yml
+├── .env.example
 └── README.md
 ```
 
 ---
 
-## 📄 License
+## Development
 
-This project is licensed under the **MIT License** — see the [LICENSE](LICENSE) file for details.
+Build frontend and backend locally:
+
+```bash
+# Frontend
+cd frontend
+npm install
+npm run build
+
+# Backend
+cd ../backend
+npm install
+npm run build
+```
 
 ---
 
-<div align="center">
-  <sub>Crafted with ❤️ for music enthusiasts and self-hosters.</sub>
-</div>
+## License
+
+This project is licensed under the MIT License. See [LICENSE](LICENSE) for details.
