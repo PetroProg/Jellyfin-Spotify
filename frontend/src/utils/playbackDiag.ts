@@ -7,18 +7,30 @@
 const DIAG_KEY = 'jellyfy_playback_diag_v1';
 const HEARTBEAT_KEY = 'jellyfy_playback_heartbeat_v1';
 const MAX_ENTRIES = 250;
+const MAX_AGE_MS = 10 * 60 * 1000; // Keep and export only the last 10 minutes
 
 type DiagEntry = { t: number; m: string };
 
 let buffer: DiagEntry[] | null = null;
 let flushTimer: any = null;
 
+function prune(entries: DiagEntry[], now = Date.now()): DiagEntry[] {
+  const cutoff = now - MAX_AGE_MS;
+  const recent = entries.filter(
+    (e) => e && typeof e.t === 'number' && Number.isFinite(e.t) && e.t >= cutoff
+  );
+  return recent.length > MAX_ENTRIES ? recent.slice(-MAX_ENTRIES) : recent;
+}
+
 function load(): DiagEntry[] {
-  if (buffer) return buffer;
+  if (buffer) {
+    buffer = prune(buffer);
+    return buffer;
+  }
   try {
     const raw = localStorage.getItem(DIAG_KEY);
     const parsed = raw ? JSON.parse(raw) : [];
-    buffer = Array.isArray(parsed) ? parsed.slice(-MAX_ENTRIES) : [];
+    buffer = Array.isArray(parsed) ? prune(parsed) : [];
   } catch (_) {
     buffer = [];
   }
@@ -28,15 +40,18 @@ function load(): DiagEntry[] {
 function flush() {
   flushTimer = null;
   try {
-    localStorage.setItem(DIAG_KEY, JSON.stringify(load().slice(-MAX_ENTRIES)));
+    const pruned = prune(load());
+    buffer = pruned;
+    localStorage.setItem(DIAG_KEY, JSON.stringify(pruned));
   } catch (_) {}
 }
 
 export function diag(message: string, immediate = false): void {
   if (typeof window === 'undefined') return;
+  const now = Date.now();
   const buf = load();
-  buf.push({ t: Date.now(), m: String(message).slice(0, 300) });
-  if (buf.length > MAX_ENTRIES) buf.splice(0, buf.length - MAX_ENTRIES);
+  buf.push({ t: now, m: String(message).slice(0, 300) });
+  buffer = prune(buf, now);
   if (immediate) {
     if (flushTimer) clearTimeout(flushTimer);
     flush();
@@ -55,13 +70,24 @@ export function diagHeartbeat(isPlaying: boolean, trackId: number | null | undef
   } catch (_) {}
 }
 
-export function getDiagLogText(): string {
+export function getDiagLogText(maxAgeMs = MAX_AGE_MS): string {
+  const now = Date.now();
+  const cutoff = now - maxAgeMs;
+  const entries = prune(load(), now).filter((e) => e.t >= cutoff);
+  buffer = entries;
+  try {
+    localStorage.setItem(DIAG_KEY, JSON.stringify(entries));
+  } catch (_) {}
   const fmt = (ts: number) => {
     const d = new Date(ts);
     return d.toLocaleString(undefined, { hour12: false }) + '.' + String(d.getMilliseconds()).padStart(3, '0');
   };
-  const header = `Jellyfy playback diagnostics\nUA: ${navigator.userAgent}\nExported: ${fmt(Date.now())}\n\n`;
-  return header + load().map((e) => `${fmt(e.t)}  ${e.m}`).join('\n');
+  const windowMin = Math.round(maxAgeMs / 60000);
+  const header = `Jellyfy playback diagnostics (last ${windowMin} min)\nUA: ${navigator.userAgent}\nExported: ${fmt(now)}\n\n`;
+  if (entries.length === 0) {
+    return header + `(no events in the last ${windowMin} minutes)`;
+  }
+  return header + entries.map((e) => `${fmt(e.t)}  ${e.m}`).join('\n');
 }
 
 export function clearDiagLog(): void {

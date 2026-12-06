@@ -1742,8 +1742,8 @@ export const Settings: React.FC<SettingsProps> = ({ onBack }) => {
               </h2>
               <p className="text-xs text-cat-subtext0 mt-0.5">
                 {t(
-                  'Log of track transitions, page freezes and app kills — helps find why playback stops in background',
-                  'Журнал переходов между треками, заморозок страницы и закрытий приложения — помогает понять, почему музыка останавливается в фоне'
+                  'Log of track transitions, page freezes and app kills (last 10 min) — helps find why playback stops in background',
+                  'Журнал переходов между треками, заморозок страницы и закрытий приложения (последние 10 мин) — помогает понять, почему музыка останавливается в фоне'
                 )}
               </p>
             </div>
@@ -1755,7 +1755,7 @@ export const Settings: React.FC<SettingsProps> = ({ onBack }) => {
               className="flex items-center gap-2 px-4 py-2.5 rounded-2xl bg-cat-surface0 hover:bg-cat-surface1 text-cat-text font-semibold text-xs transition-colors cursor-pointer"
             >
               <Copy className="w-4 h-4 text-cat-mauve" />
-              <span>{t('Copy log', 'Скопировать журнал')}</span>
+              <span>{t('Copy log (10m)', 'Скопировать журнал (10 мин)')}</span>
             </button>
             <button
               type="button"
