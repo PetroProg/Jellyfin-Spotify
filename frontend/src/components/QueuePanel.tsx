@@ -1,23 +1,24 @@
 import React, { useEffect, useState } from 'react';
 import { Ban, Music2 } from 'lucide-react';
-import { usePlayerStore } from '../store/playerStore';
+import { usePlayerStore, buildRecommendationsUrl } from '../store/playerStore';
 import { apiRequest } from '../api/client';
 import { useI18nStore } from '../store/i18nStore';
 
 export const QueuePanel: React.FC = () => {
   const { t } = useI18nStore();
-  const { queue, currentIndex, playTrack, currentTrack } = usePlayerStore();
+  const { queue, currentIndex, playTrack, currentTrack, recSeedPlaylistId } = usePlayerStore();
   const [recommendations, setRecommendations] = useState<any[]>([]);
 
   useEffect(() => {
     if (currentTrack) {
-      apiRequest<{ recommendations: any[] }>(`/recommendations?artists=${encodeURIComponent(currentTrack.artist)}`)
+      const recUrl = buildRecommendationsUrl({ limit: 8, focusTrack: currentTrack });
+      apiRequest<{ recommendations: any[] }>(recUrl)
         .then((res) => {
           setRecommendations(res.recommendations || []);
         })
         .catch(() => {});
     }
-  }, [currentTrack]);
+  }, [currentTrack?.id, recSeedPlaylistId]);
 
   const upNext = queue.slice(currentIndex + 1, currentIndex + 6);
 

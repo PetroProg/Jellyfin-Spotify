@@ -84,6 +84,8 @@ export const EQ_PRESETS: Record<string, { label: string; labelEn: string; bands:
 interface PlayerState {
   currentTrack: Track | null;
   currentPlaylistId: number | null;
+  recSeedPlaylistId: number | null;
+  recSeedArtists: string[];
   isPlaying: boolean;
   currentTime: number;
   duration: number;
@@ -161,6 +163,7 @@ const STORAGE_KEY_PLAYER_SESSION = 'jellyfy_player_session';
 interface SavedPlayerSession {
   currentTrack: Track | null;
   currentPlaylistId: number | null;
+  recSeedPlaylistId?: number | null;
   currentTime: number;
   duration: number;
   queue: Track[];
@@ -204,6 +207,7 @@ const savePlayerSessionState = (state: Partial<PlayerState>, force: boolean = fa
     const payload: SavedPlayerSession = {
       currentTrack: state.currentTrack,
       currentPlaylistId: state.currentPlaylistId ?? null,
+      recSeedPlaylistId: state.recSeedPlaylistId ?? state.currentPlaylistId ?? null,
       currentTime: Number(state.currentTime) || 0,
       duration: Number(state.duration) || 0,
       queue: q,
@@ -2968,15 +2972,15 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
     if (queue.length > 0 && currentIndex >= queue.length - 5) {
       isPrefetchingRecommendations = true;
       try {
-        const lastTrack = queue[queue.length - 1];
+        const recUrl = buildRecommendationsUrl({ limit: 12 });
         const data = await apiRequest<{ recommendations: any[] }>(
-          `/recommendations?artists=${encodeURIComponent(lastTrack?.artist || '')}`,
+          recUrl,
           { timeoutMs: 5000 }
         );
         if (data.recommendations && data.recommendations.length > 0) {
           const existingIds = new Set(get().queue.map((t) => t.id));
           const newTracks = data.recommendations
-            .filter((r) => !existingIds.has(r.id))
+            .filter((r) => typeof r.id === 'number' && r.id > 0 && !existingIds.has(r.id))
             .map((r) => ({
               id: r.id,
               title: r.title,
@@ -3054,6 +3058,8 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
   return {
     currentTrack: savedSession?.currentTrack || null,
     currentPlaylistId: savedSession?.currentPlaylistId ?? null,
+    recSeedPlaylistId: savedSession?.recSeedPlaylistId ?? savedSession?.currentPlaylistId ?? null,
+    recSeedArtists: extractUniqueSeedArtists(savedSession?.originalQueue?.length ? savedSession.originalQueue : (savedSession?.queue || []), 15),
     isPlaying: false,
     currentTime: savedSession?.currentTime || 0,
     duration: savedSession?.duration || (savedSession?.currentTrack?.duration_ms ? savedSession.currentTrack.duration_ms / 1000 : 0),
@@ -3173,6 +3179,14 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
         }
       }
 
+      const isStartingNewQueue = Boolean(newQueue && newQueue !== get().queue);
+      const nextRecSeedPlaylistId = isStartingNewQueue
+        ? (playlistId !== undefined ? playlistId : null)
+        : (playlistId !== undefined && playlistId !== null ? playlistId : get().recSeedPlaylistId);
+      const nextRecSeedArtists = isStartingNewQueue
+        ? extractUniqueSeedArtists(orig, 15)
+        : (get().recSeedArtists.length > 0 ? get().recSeedArtists : extractUniqueSeedArtists(q, 15));
+
       if (!isLocal) {
         useSyncStore.getState().sendRemoteCommand('playTrack', { track, queue: q, index: idx });
         set({
@@ -3181,7 +3195,9 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
           originalQueue: orig,
           currentIndex: idx,
           currentPlaylistId: playlistId !== undefined ? playlistId : get().currentPlaylistId,
-          userQueuedCount: (newQueue && newQueue !== get().queue) ? 0 : get().userQueuedCount,
+          recSeedPlaylistId: nextRecSeedPlaylistId,
+          recSeedArtists: nextRecSeedArtists,
+          userQueuedCount: isStartingNewQueue ? 0 : get().userQueuedCount,
           shuffle: nextShuffle,
           isPlaying: true,
         });
@@ -3201,7 +3217,9 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
         originalQueue: orig,
         currentIndex: idx,
         currentPlaylistId: playlistId !== undefined ? playlistId : get().currentPlaylistId,
-        userQueuedCount: (newQueue && newQueue !== get().queue) ? 0 : get().userQueuedCount,
+        recSeedPlaylistId: nextRecSeedPlaylistId,
+        recSeedArtists: nextRecSeedArtists,
+        userQueuedCount: isStartingNewQueue ? 0 : get().userQueuedCount,
         shuffle: nextShuffle,
         isPlaying: true,
         currentTime: 0,
@@ -3242,12 +3260,19 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
         ? track.duration_ms / 1000
         : 0;
 
+      const isLocalNewQueue = Boolean(newQueue && newQueue.length > 0 && newQueue !== get().queue);
       set({
         currentTrack: track,
         queue: q,
         originalQueue: newQueue && newQueue.length > 0 ? [...newQueue] : get().originalQueue,
         currentIndex: idx,
         currentPlaylistId: playlistId !== undefined ? playlistId : get().currentPlaylistId,
+        recSeedPlaylistId: isLocalNewQueue
+          ? (playlistId !== undefined ? playlistId : null)
+          : (playlistId !== undefined && playlistId !== null ? playlistId : get().recSeedPlaylistId),
+        recSeedArtists: isLocalNewQueue
+          ? extractUniqueSeedArtists(newQueue!, 15)
+          : (get().recSeedArtists.length > 0 ? get().recSeedArtists : extractUniqueSeedArtists(q, 15)),
         isPlaying: autoPlay,
         currentTime: startTime || 0,
         duration: initialDur,
@@ -3502,24 +3527,29 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
       // 4. Smart shuffle fallback if recommendations weren't already pre-fetched
       if (smartShuffle) {
         try {
-          const current = queue[currentIndex];
+          const recUrl = buildRecommendationsUrl({ limit: 12 });
           const data = await apiRequest<{ recommendations: any[] }>(
-            `/recommendations?artists=${encodeURIComponent(current?.artist || '')}`,
+            recUrl,
             { timeoutMs: 4000 }
           );
           if (data.recommendations && data.recommendations.length > 0) {
-            const newTracks = data.recommendations.map((r) => ({
-              id: r.id,
-              title: r.title,
-              artist: r.artist,
-              album: r.album,
-              duration_ms: r.duration_ms,
-              cover_url: r.cover_url,
-            }));
-            const updatedQueue = [...queue, ...newTracks];
-            set({ queue: updatedQueue });
-            playTrack(newTracks[0], updatedQueue, nextIndex, null);
-            return;
+            const existingIds = new Set(queue.map((t) => t.id));
+            const newTracks = data.recommendations
+              .filter((r) => typeof r.id === 'number' && r.id > 0 && !existingIds.has(r.id))
+              .map((r) => ({
+                id: r.id,
+                title: r.title,
+                artist: r.artist,
+                album: r.album,
+                duration_ms: r.duration_ms,
+                cover_url: r.cover_url,
+              }));
+            if (newTracks.length > 0) {
+              const updatedQueue = [...queue, ...newTracks];
+              set({ queue: updatedQueue });
+              playTrack(newTracks[0], updatedQueue, nextIndex, null);
+              return;
+            }
           }
         } catch (e) {
           console.warn('[Smart shuffle error]:', e);
@@ -4325,4 +4355,74 @@ if (typeof window !== 'undefined') {
       }).catch(() => {});
     }
   });
+}
+
+
+export function extractUniqueSeedArtists(tracks: Track[], maxCount = 15): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const t of tracks) {
+    const a = String(t?.artist || '').trim();
+    if (!a) continue;
+    const key = a.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push(a);
+      if (out.length >= maxCount) break;
+    }
+  }
+  return out;
+}
+
+export function buildRecommendationsUrl(options?: {
+  limit?: number;
+  focusTrack?: Track | null;
+}): string {
+  const state = usePlayerStore.getState();
+  const params = new URLSearchParams();
+  const seedPlaylistId = state.recSeedPlaylistId ?? state.currentPlaylistId;
+
+  if (seedPlaylistId && seedPlaylistId > 0) {
+    params.set('playlistId', String(seedPlaylistId));
+  }
+
+  let seedArtists: string[] = [];
+  if (!seedPlaylistId || seedPlaylistId <= 0) {
+    const windowTracks: Track[] = [];
+    if (options?.focusTrack) windowTracks.push(options.focusTrack);
+    if (state.currentTrack) windowTracks.push(state.currentTrack);
+    const start = Math.max(0, state.currentIndex - 3);
+    const end = Math.min(state.queue.length, state.currentIndex + 5);
+    for (let i = start; i < end; i++) {
+      if (state.queue[i]) windowTracks.push(state.queue[i]);
+    }
+    seedArtists = extractUniqueSeedArtists(windowTracks, 10);
+    if (seedArtists.length === 0 && state.recSeedArtists.length > 0) {
+      seedArtists = state.recSeedArtists.slice(0, 10);
+    }
+  } else if (state.recSeedArtists.length > 0) {
+    seedArtists = state.recSeedArtists.slice(0, 15);
+  }
+
+  if (seedArtists.length > 0) {
+    params.set('artists', seedArtists.join('|'));
+  }
+
+  const excludeIds = Array.from(
+    new Set(
+      state.queue
+        .map((t) => Number(t.id))
+        .filter((id) => Number.isInteger(id) && id > 0)
+    )
+  ).slice(-250);
+
+  if (excludeIds.length > 0) {
+    params.set('excludeIds', excludeIds.join(','));
+  }
+
+  if (options?.limit && Number.isInteger(options.limit)) {
+    params.set('limit', String(options.limit));
+  }
+
+  return `/recommendations?${params.toString()}`;
 }

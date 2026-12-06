@@ -1706,6 +1706,7 @@ server.put('/api/playlists/:id', { preHandler: [(server as any).authenticate] },
 
   db.prepare('UPDATE download_jobs SET playlist_name = ? WHERE playlist_id = ?').run(name, playlistId);
 
+  invalidateUserRecCache(req.user.id);
   const updated: any = db.prepare('SELECT * FROM playlists WHERE id = ?').get(playlistId);
   return { success: true, playlist: updated };
 });
@@ -1843,6 +1844,7 @@ server.delete('/api/playlists/:id', { preHandler: [(server as any).authenticate]
   if (fs.existsSync(filePath)) {
     try { fs.unlinkSync(filePath); } catch (_) {}
   }
+  invalidateUserRecCache(req.user.id);
   return { success: true };
 });
 
@@ -1882,6 +1884,7 @@ server.delete('/api/playlists/:id/tracks/:trackId', { preHandler: [(server as an
     } catch (_) {}
   }
 
+  invalidateUserRecCache(req.user.id);
   return { success: true };
 });
 
@@ -1917,6 +1920,7 @@ server.post('/api/playlists/:id/tracks', { preHandler: [(server as any).authenti
     VALUES (?, ?, ?)
   `).run(playlistId, trackId, nextPos);
 
+  invalidateUserRecCache(req.user.id);
   return { success: true };
 });
 
@@ -3181,14 +3185,40 @@ server.get('/api/recommendations', { preHandler: [(server as any).authenticate] 
     return reply.status(429).send({ error: `Слишком много запросов рекомендаций. Подождите ${limitCheck.retryAfterSec || 60} сек.` });
   }
 
-  const artistsQuery = req.query.artists
-    ? String(req.query.artists)
-        .split(',')
-        .slice(0, 15)
+  const rawPlaylistId = req.query.playlistId !== undefined ? Number(req.query.playlistId) : null;
+  const playlistId =
+    rawPlaylistId !== null && Number.isInteger(rawPlaylistId) && rawPlaylistId > 0
+      ? rawPlaylistId
+      : null;
+
+  const rawArtists = req.query.artists ? String(req.query.artists).slice(0, 2500) : '';
+  const artistSeparator = rawArtists.includes('|') ? '|' : ',';
+  const artistsQuery = rawArtists
+    ? rawArtists
+        .split(artistSeparator)
+        .slice(0, 25)
         .map((a) => a.trim().slice(0, 100))
         .filter(Boolean)
     : [];
-  const recs = await getRecommendations(req.user.id, artistsQuery);
+
+  const rawExcludeIds = req.query.excludeIds ? String(req.query.excludeIds).slice(0, 4000) : '';
+  const excludeTrackIds = rawExcludeIds
+    ? rawExcludeIds
+        .split(',')
+        .slice(0, 300)
+        .map((id) => Number(id.trim()))
+        .filter((n) => Number.isInteger(n) && n > 0)
+    : [];
+
+  const rawLimit = req.query.limit !== undefined ? Number(req.query.limit) : 12;
+  const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(25, Math.floor(rawLimit))) : 12;
+
+  const recs = await getRecommendations(req.user.id, {
+    playlistId,
+    seedArtists: artistsQuery,
+    excludeTrackIds,
+    limit
+  });
   return { recommendations: recs };
 });
 

@@ -11,7 +11,7 @@ import {
   Sparkles,
   Volume2
 } from 'lucide-react';
-import { usePlayerStore } from '../store/playerStore';
+import { usePlayerStore, buildRecommendationsUrl } from '../store/playerStore';
 import { useI18nStore } from '../store/i18nStore';
 import { apiRequest } from '../api/client';
 import { Track } from '../types';
@@ -24,6 +24,7 @@ export const QueueModal: React.FC = () => {
     queue,
     currentIndex,
     currentTrack,
+    recSeedPlaylistId,
     isPlaying,
     userQueuedCount,
     playTrack,
@@ -38,13 +39,14 @@ export const QueueModal: React.FC = () => {
 
   useEffect(() => {
     if (isQueueOpen && currentTrack) {
-      apiRequest<{ recommendations: any[] }>(`/recommendations?artists=${encodeURIComponent(currentTrack.artist)}`)
+      const recUrl = buildRecommendationsUrl({ limit: 8, focusTrack: currentTrack });
+      apiRequest<{ recommendations: any[] }>(recUrl)
         .then((res) => {
           setRecommendations(res.recommendations || []);
         })
         .catch(() => {});
     }
-  }, [isQueueOpen, currentTrack]);
+  }, [isQueueOpen, currentTrack?.id, recSeedPlaylistId]);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {

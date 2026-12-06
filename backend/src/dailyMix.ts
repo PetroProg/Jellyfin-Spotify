@@ -199,7 +199,7 @@ const generationInProgress = new Map<number, Promise<any[]>>();
 
 const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
-function hasCyrillic(text: string): boolean {
+export function hasCyrillic(text: string): boolean {
   return /[а-яёіїєґ]/i.test(text || '');
 }
 
@@ -219,7 +219,7 @@ export function extractPrimaryArtist(artistStr: string): string {
   return cleaned || artistStr.trim();
 }
 
-function normalizeTrackKey(artist: string, title: string): string {
+export function normalizeTrackKey(artist: string, title: string): string {
   const cleanArtist = extractPrimaryArtist(artist).toLowerCase().replace(/[^a-zа-яё0-9]/gi, '');
   const cleanTitle = (title || '')
     .toLowerCase()
@@ -243,7 +243,15 @@ async function fetchWithTimeout(url: string, options: RequestInit = {}, timeoutM
 /**
  * Checks if an artist is Russian / CIS music based on Cyrillic text, genres, or related artists.
  */
-function isCisArtist(
+export function classifyArtistByAnchors(artistName: string): string | null {
+  const cleanArtist = extractPrimaryArtist(artistName).toLowerCase().trim();
+  if (!cleanArtist) return null;
+  if (MODERN_ROCK_ANCHORS.has(cleanArtist)) return 'rock';
+  if (CLASSIC_ROCK_ANCHORS.has(cleanArtist)) return 'classic_rock';
+  return null;
+}
+
+export function isCisArtist(
   artistName: string,
   sampleTitle?: string,
   genres: string[] = [],

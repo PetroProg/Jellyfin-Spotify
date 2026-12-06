@@ -346,7 +346,7 @@ export const LikedSongs: React.FC<LikedSongsProps> = ({ onBack }) => {
           <p className="text-xs text-cat-subtext0 mt-2">{formatTrackCount(tracks.length, lang)}</p>
           <div className="flex items-center justify-center sm:justify-start gap-3 mt-4 flex-wrap w-full max-w-full">
             <button
-              onClick={() => tracks.length > 0 && playTrack(tracks[0], tracks, 0)}
+              onClick={() => tracks.length > 0 && playTrack(tracks[0], tracks, 0, LIKED_PLAYLIST_ID)}
               disabled={tracks.length === 0}
               className="flex items-center gap-2 px-5 py-2.5 rounded-full bg-cat-mauve text-cat-base font-bold hover:opacity-95 active:scale-95 transition-all disabled:opacity-40"
             >
