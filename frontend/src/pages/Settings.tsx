@@ -105,6 +105,7 @@ interface AdminListeningStatsResponse {
     generatedAt: string;
     timezone: string;
     periodDays: number;
+    resetAt?: string | null;
     summary: {
       totalUsers: number;
       activeUsersThisWeek: number;
@@ -201,6 +202,7 @@ export const Settings: React.FC<SettingsProps> = ({ onBack }) => {
   const isAdminAccount = Boolean(user?.is_admin || user?.id === 1);
   const [adminListeningData, setAdminListeningData] = useState<AdminListeningStatsResponse | null>(null);
   const [loadingListeningStats, setLoadingListeningStats] = useState(false);
+  const [clearingListeningStats, setClearingListeningStats] = useState(false);
 
   const loadAdminListeningStats = async () => {
     if (!isAdminAccount) return;
@@ -212,6 +214,36 @@ export const Settings: React.FC<SettingsProps> = ({ onBack }) => {
       console.warn('Could not fetch admin listening stats:', e);
     } finally {
       setLoadingListeningStats(false);
+    }
+  };
+
+  const handleClearAdminListeningStats = async () => {
+    if (!isAdminAccount || clearingListeningStats) return;
+    const ok = await confirmDialog({
+      title: t('Clear Listening Analytics?', 'Очистить статистику прослушиваний?'),
+      message: t(
+        'Displayed statistics will be reset visually from now on. All listening history in the database will remain untouched.',
+        'Отображаемая статистика будет очищена визуально с текущего момента. Вся история прослушиваний в базе данных останется без изменений.'
+      ),
+      confirmText: t('Clear visually', 'Очистить'),
+      cancelText: t('Cancel', 'Отмена'),
+      isDestructive: true,
+    });
+    if (!ok) return;
+
+    try {
+      setClearingListeningStats(true);
+      const data = await apiRequest<AdminListeningStatsResponse>('/admin/listening-stats/clear', {
+        method: 'POST',
+      });
+      setAdminListeningData(data);
+      toast.success(
+        t('Statistics cleared visually (database preserved)', 'Статистика визуально очищена (данные в БД сохранены)')
+      );
+    } catch (e: any) {
+      toast.error(e?.message || t('Failed to clear statistics', 'Не удалось очистить статистику'));
+    } finally {
+      setClearingListeningStats(false);
     }
   };
 
@@ -1836,15 +1868,30 @@ export const Settings: React.FC<SettingsProps> = ({ onBack }) => {
                 </div>
               </div>
 
-              <button
-                type="button"
-                onClick={loadAdminListeningStats}
-                disabled={loadingListeningStats}
-                className="p-2.5 rounded-2xl bg-cat-surface0 hover:bg-cat-surface1 text-cat-text transition-colors cursor-pointer disabled:opacity-50"
-                title={t('Refresh statistics', 'Обновить статистику')}
-              >
-                <RefreshCw className={`w-4 h-4 ${loadingListeningStats ? 'animate-spin' : ''}`} />
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleClearAdminListeningStats}
+                  disabled={clearingListeningStats || loadingListeningStats}
+                  className="p-2.5 rounded-2xl bg-cat-surface0 hover:bg-cat-red/20 text-cat-subtext0 hover:text-cat-red transition-colors cursor-pointer disabled:opacity-50"
+                  title={t('Clear statistics visually (keeps DB history)', 'Очистить статистику визуально (БД сохраняется)')}
+                >
+                  {clearingListeningStats ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Trash2 className="w-4 h-4" />
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={loadAdminListeningStats}
+                  disabled={loadingListeningStats || clearingListeningStats}
+                  className="p-2.5 rounded-2xl bg-cat-surface0 hover:bg-cat-surface1 text-cat-text transition-colors cursor-pointer disabled:opacity-50"
+                  title={t('Refresh statistics', 'Обновить статистику')}
+                >
+                  <RefreshCw className={`w-4 h-4 ${loadingListeningStats ? 'animate-spin' : ''}`} />
+                </button>
+              </div>
             </div>
 
             {adminListeningData && (

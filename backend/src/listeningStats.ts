@@ -33,6 +33,7 @@ export interface ListeningReportData {
   generatedAt: string;
   timezone: string;
   periodDays: number;
+  resetAt: string | null;
   summary: {
     totalUsers: number;
     activeUsersThisWeek: number;
@@ -48,6 +49,23 @@ const MAX_TRACK_SECONDS = 7200; // 2 hours upper bound per single play
 const MIN_QUALIFIED_SECONDS = 10;
 const MAX_PAST_DRIFT_MS = 30 * 24 * 60 * 60 * 1000; // 30 days for offline outbox
 const MAX_FUTURE_DRIFT_MS = 5 * 60 * 1000; // 5 minutes clock skew
+const VISUAL_RESET_SETTING_KEY = 'listening_stats_visual_reset_at';
+
+export function getListeningStatsResetAt(): string | null {
+  const row = db
+    .prepare('SELECT value FROM app_settings WHERE key = ?')
+    .get(VISUAL_RESET_SETTING_KEY) as { value?: string } | undefined;
+  const val = typeof row?.value === 'string' ? row.value.trim() : '';
+  return val || null;
+}
+
+export function resetListeningStatsVisual(): string {
+  const nowSqlite = formatUtcSqliteDate(new Date());
+  db.prepare(
+    'INSERT INTO app_settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'
+  ).run(VISUAL_RESET_SETTING_KEY, nowSqlite);
+  return nowSqlite;
+}
 
 export function formatUtcSqliteDate(date: Date): string {
   return date.toISOString().slice(0, 19).replace('T', ' ');
@@ -178,22 +196,39 @@ export function getListeningReportData(
   const safePeriodDays = Math.max(1, Math.min(365, Math.floor(Number(periodDays) || 7)));
   const cutoffDate = new Date(Date.now() - safePeriodDays * 24 * 60 * 60 * 1000);
   const cutoffSqlite = formatUtcSqliteDate(cutoffDate);
+  const resetAt = getListeningStatsResetAt();
 
-  const userRows = db.prepare(`
-    SELECT
-      u.id AS user_id,
-      u.username AS username,
-      u.display_name AS display_name,
-      COUNT(l.id) AS total_plays,
-      COALESCE(SUM(CASE WHEN l.played_at >= ? THEN 1 ELSE 0 END), 0) AS weekly_plays,
-      COALESCE(SUM(l.listened_sec), 0) AS total_listened_sec,
-      COALESCE(SUM(CASE WHEN l.played_at >= ? THEN l.listened_sec ELSE 0 END), 0) AS weekly_listened_sec,
-      MAX(l.played_at) AS last_played_at
-    FROM users u
-    LEFT JOIN listening_logs l ON l.user_id = u.id
-    GROUP BY u.id, u.username, u.display_name
-    ORDER BY total_plays DESC, weekly_plays DESC, LOWER(u.username) ASC
-  `).all(cutoffSqlite, cutoffSqlite) as Array<{
+  const userRows = (resetAt
+    ? db.prepare(`
+        SELECT
+          u.id AS user_id,
+          u.username AS username,
+          u.display_name AS display_name,
+          COUNT(l.id) AS total_plays,
+          COALESCE(SUM(CASE WHEN l.played_at >= ? THEN 1 ELSE 0 END), 0) AS weekly_plays,
+          COALESCE(SUM(l.listened_sec), 0) AS total_listened_sec,
+          COALESCE(SUM(CASE WHEN l.played_at >= ? THEN l.listened_sec ELSE 0 END), 0) AS weekly_listened_sec,
+          MAX(l.played_at) AS last_played_at
+        FROM users u
+        LEFT JOIN listening_logs l ON l.user_id = u.id AND l.played_at > ?
+        GROUP BY u.id, u.username, u.display_name
+        ORDER BY total_plays DESC, weekly_plays DESC, LOWER(u.username) ASC
+      `).all(cutoffSqlite, cutoffSqlite, resetAt)
+    : db.prepare(`
+        SELECT
+          u.id AS user_id,
+          u.username AS username,
+          u.display_name AS display_name,
+          COUNT(l.id) AS total_plays,
+          COALESCE(SUM(CASE WHEN l.played_at >= ? THEN 1 ELSE 0 END), 0) AS weekly_plays,
+          COALESCE(SUM(l.listened_sec), 0) AS total_listened_sec,
+          COALESCE(SUM(CASE WHEN l.played_at >= ? THEN l.listened_sec ELSE 0 END), 0) AS weekly_listened_sec,
+          MAX(l.played_at) AS last_played_at
+        FROM users u
+        LEFT JOIN listening_logs l ON l.user_id = u.id
+        GROUP BY u.id, u.username, u.display_name
+        ORDER BY total_plays DESC, weekly_plays DESC, LOWER(u.username) ASC
+      `).all(cutoffSqlite, cutoffSqlite)) as Array<{
     user_id: number;
     username: string;
     display_name: string;
@@ -204,26 +239,48 @@ export function getListeningReportData(
     last_played_at: string | null;
   }>;
 
-  const topTrackRows = db.prepare(`
-    WITH ranked AS (
-      SELECT
-        user_id,
-        MAX(track_title) AS track_title,
-        MAX(track_artist) AS track_artist,
-        COUNT(*) AS plays,
-        COALESCE(SUM(listened_sec), 0) AS listened_sec,
-        ROW_NUMBER() OVER (
-          PARTITION BY user_id
-          ORDER BY COUNT(*) DESC, COALESCE(SUM(listened_sec), 0) DESC, MAX(played_at) DESC
-        ) AS rn
-      FROM listening_logs
-      GROUP BY user_id, LOWER(track_title), LOWER(track_artist)
-    )
-    SELECT user_id, track_title, track_artist, plays, listened_sec
-    FROM ranked
-    WHERE rn <= 3
-    ORDER BY user_id ASC, rn ASC
-  `).all() as Array<{
+  const topTrackRows = (resetAt
+    ? db.prepare(`
+        WITH ranked AS (
+          SELECT
+            user_id,
+            MAX(track_title) AS track_title,
+            MAX(track_artist) AS track_artist,
+            COUNT(*) AS plays,
+            COALESCE(SUM(listened_sec), 0) AS listened_sec,
+            ROW_NUMBER() OVER (
+              PARTITION BY user_id
+              ORDER BY COUNT(*) DESC, COALESCE(SUM(listened_sec), 0) DESC, MAX(played_at) DESC
+            ) AS rn
+          FROM listening_logs
+          WHERE played_at > ?
+          GROUP BY user_id, LOWER(track_title), LOWER(track_artist)
+        )
+        SELECT user_id, track_title, track_artist, plays, listened_sec
+        FROM ranked
+        WHERE rn <= 3
+        ORDER BY user_id ASC, rn ASC
+      `).all(resetAt)
+    : db.prepare(`
+        WITH ranked AS (
+          SELECT
+            user_id,
+            MAX(track_title) AS track_title,
+            MAX(track_artist) AS track_artist,
+            COUNT(*) AS plays,
+            COALESCE(SUM(listened_sec), 0) AS listened_sec,
+            ROW_NUMBER() OVER (
+              PARTITION BY user_id
+              ORDER BY COUNT(*) DESC, COALESCE(SUM(listened_sec), 0) DESC, MAX(played_at) DESC
+            ) AS rn
+          FROM listening_logs
+          GROUP BY user_id, LOWER(track_title), LOWER(track_artist)
+        )
+        SELECT user_id, track_title, track_artist, plays, listened_sec
+        FROM ranked
+        WHERE rn <= 3
+        ORDER BY user_id ASC, rn ASC
+      `).all()) as Array<{
     user_id: number;
     track_title: string;
     track_artist: string;
@@ -281,6 +338,7 @@ export function getListeningReportData(
     generatedAt: new Date().toISOString(),
     timezone,
     periodDays: safePeriodDays,
+    resetAt,
     summary: {
       totalUsers: users.length,
       activeUsersThisWeek,

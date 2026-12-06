@@ -58,7 +58,7 @@ import { getJellyfinStatus } from './jellyfin';
 import { setupWebSocketSync, broadcastToUser, terminateUserSessions } from './sync';
 import { getOrGenerateDailyMixes, saveDailyMixAsPlaylist } from './dailyMix';
 import { startNightlyScheduler, getNightlySchedulerStatus, updateNightlySchedule } from './nightlyScheduler';
-import { recordListeningEvent, getListeningReportData } from './listeningStats';
+import { recordListeningEvent, getListeningReportData, resetListeningStatsVisual } from './listeningStats';
 import { getOrGenerateJwtSecret } from './authSecret';
 import { resolveAndSavePlaylistCover, initPlaylistCoversBackfill } from './playlistCover';
 import { getCachedMp3Offset, invalidateTrackStreamMeta } from './streamOptimizer';
@@ -3300,6 +3300,16 @@ server.get('/api/admin/listening-stats', { preHandler: [(server as any).authenti
 
   const report = getListeningReportData(7);
   return { report };
+});
+
+server.post('/api/admin/listening-stats/clear', { preHandler: [(server as any).authenticate] }, async (req: any, reply: any) => {
+  if (!isAdmin(req)) {
+    return reply.status(403).send({ error: 'Доступ разрешен только администратору' });
+  }
+
+  resetListeningStatsVisual();
+  const report = getListeningReportData(7);
+  return { success: true, report };
 });
 
 // SPA Fallback for React PWA routing with in-memory RAM caching
