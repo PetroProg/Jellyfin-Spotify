@@ -270,57 +270,61 @@ export const PlaylistHeader: React.FC<PlaylistHeaderProps> = ({
 
   return (
     <div className="w-full max-w-full mb-5 select-none">
-      {/* Top Bar: Back Button + Playlist Name & Info aligned on the same row */}
-      <div className="flex items-center gap-3 mb-4 min-w-0 w-full">
-        {onBack && (
-          <button
-            onClick={onBack}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-cat-surface0/80 hover:bg-cat-surface1 border border-cat-surface1/50 text-sm font-semibold text-cat-subtext0 hover:text-cat-text transition-all duration-200 cursor-pointer active:scale-95 group shadow-sm shrink-0"
-            title={t('Go back', 'Вернуться назад')}
-          >
-            <ArrowLeft className="w-4 h-4 text-cat-mauve transition-transform group-hover:-translate-x-1" />
-            <span>{t('Back', 'Назад')}</span>
-          </button>
-        )}
+      {/* Top Bar: Back (top-left), Playlist Name (centered above cover on mobile), Track Count (top-right) */}
+      <div className="grid grid-cols-[minmax(72px,auto)_minmax(0,1fr)_minmax(72px,auto)] md:flex md:items-center md:justify-between items-center gap-2 mb-2.5 md:mb-4 w-full min-w-0">
+        {/* Top-Left: Back Button */}
+        <div className="justify-self-start shrink-0">
+          {onBack && (
+            <button
+              onClick={onBack}
+              className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl bg-cat-surface0/80 hover:bg-cat-surface1 border border-cat-surface1/50 text-xs sm:text-sm font-semibold text-cat-subtext0 hover:text-cat-text transition-all duration-200 cursor-pointer active:scale-95 group shadow-sm"
+              title={t('Go back', 'Вернуться назад')}
+            >
+              <ArrowLeft className="w-4 h-4 text-cat-mauve transition-transform group-hover:-translate-x-1" />
+              <span>{t('Back', 'Назад')}</span>
+            </button>
+          )}
+        </div>
 
-        <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-1.5 text-[10px] sm:text-xs uppercase tracking-wider text-cat-subtext0 font-semibold leading-tight">
-            <span className="truncate">
-              {isDailyMix ? t('Daily Mix', 'Плейлист дня') : t('Playlist', 'Плейлист')}
-            </span>
-            <span className="opacity-50">•</span>
-            {activeJob && activeJob.status === 'downloading' ? (
-              <span className="text-cat-mauve flex items-center gap-1 normal-case tracking-normal shrink-0">
-                <Loader2 className="w-3 h-3 animate-spin" />
-                {t(
-                  `${tracks.length} of ${activeJob.total_tracks}`,
-                  `${tracks.length} из ${activeJob.total_tracks}`
-                )}
-              </span>
-            ) : (
-              <span className="normal-case tracking-normal shrink-0">
-                {formatTrackCount(tracks.length, lang)}
-              </span>
-            )}
-          </div>
+        {/* Top-Center (Mobile): Playlist Name directly above Cover Photo */}
+        <div className="min-w-0 text-center md:hidden px-1">
+          <span className="text-[10px] uppercase tracking-wider text-cat-subtext0 font-semibold block leading-none">
+            {isDailyMix ? t('Daily Mix', 'Плейлист дня') : t('Playlist', 'Плейлист')}
+          </span>
           <h1
-            className="text-lg sm:text-xl md:text-2xl font-extrabold text-cat-text leading-tight truncate mt-0.5"
+            className="text-base sm:text-lg font-extrabold text-cat-text leading-tight line-clamp-2 mt-0.5"
             title={displayPlaylistName}
           >
             {displayPlaylistName}
           </h1>
-          {playlist.description && (
-            <p
-              className="text-xs text-cat-subtext0 truncate mt-0.5"
-              title={td(playlist.description)}
-            >
-              {td(playlist.description)}
-            </p>
+        </div>
+
+        {/* Top-Right: Track Count */}
+        <div className="justify-self-end text-right shrink-0">
+          {activeJob && activeJob.status === 'downloading' ? (
+            <span className="inline-flex items-center gap-1 text-xs font-semibold text-cat-mauve whitespace-nowrap">
+              <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+              {tracks.length}/{activeJob.total_tracks}
+            </span>
+          ) : (
+            <span className="text-xs font-semibold text-cat-subtext0 whitespace-nowrap">
+              {formatTrackCount(tracks.length, lang)}
+            </span>
           )}
         </div>
       </div>
 
-      {/* Cover Art + Single-Row Action Buttons */}
+      {/* Optional Description on Mobile (centered above photo) */}
+      {playlist.description && (
+        <p
+          className="md:hidden text-xs text-cat-subtext0 text-center truncate -mt-1 mb-2.5 px-4"
+          title={td(playlist.description)}
+        >
+          {td(playlist.description)}
+        </p>
+      )}
+
+      {/* Cover Art + Desktop Title & Single-Row Action Buttons */}
       <div className="w-full max-w-full flex flex-col md:flex-row items-center md:items-end gap-4 md:gap-5">
         {/* Cover Art */}
         <div className="relative group w-44 h-44 md:w-48 md:h-48 rounded-3xl bg-cat-surface0 shadow-2xl overflow-hidden flex-shrink-0 flex items-center justify-center border border-cat-surface1/30">
@@ -357,8 +361,29 @@ export const PlaylistHeader: React.FC<PlaylistHeaderProps> = ({
           />
         </div>
 
-        {/* Single-Row Action Buttons */}
-        <div className="w-full flex-1 min-w-0 flex items-center justify-center md:justify-start gap-1.5 sm:gap-2.5 flex-nowrap">
+        {/* Desktop Info + Single-Row Action Buttons */}
+        <div className="w-full flex-1 min-w-0 flex flex-col gap-3">
+          <div className="hidden md:block min-w-0">
+            <span className="text-xs uppercase tracking-wider text-cat-subtext0 font-semibold block">
+              {isDailyMix ? t('Personal Daily Mix', 'Персональный Плейлист дня') : t('Playlist', 'Плейлист')}
+            </span>
+            <h1
+              className="text-2xl lg:text-3xl font-extrabold text-cat-text leading-tight truncate mt-0.5"
+              title={displayPlaylistName}
+            >
+              {displayPlaylistName}
+            </h1>
+            {playlist.description && (
+              <p
+                className="text-sm text-cat-subtext0 line-clamp-2 mt-1"
+                title={td(playlist.description)}
+              >
+                {td(playlist.description)}
+              </p>
+            )}
+          </div>
+
+          <div className="w-full flex items-center justify-center md:justify-start gap-1.5 sm:gap-2.5 flex-nowrap">
           {/* Play */}
           <button
             onClick={onPlayAll}
@@ -491,6 +516,7 @@ export const PlaylistHeader: React.FC<PlaylistHeaderProps> = ({
               )}
             </button>
           )}
+          </div>
         </div>
       </div>
 
