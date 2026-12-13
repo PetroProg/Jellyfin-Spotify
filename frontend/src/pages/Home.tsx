@@ -322,7 +322,13 @@ export const Home: React.FC<HomeProps> = ({
                       </button>
                     </div>
 
-                    <h3 className="font-bold text-sm text-cat-text truncate">{td(mix.name)}</h3>
+                    <h3 className="font-bold text-sm text-cat-text truncate">
+                      {mix.category_title
+                        ? td(mix.category_title)
+                        : td(mix.name)
+                            .replace(/^(?:daily\s*mix|микс\s*дня|ежедневный\s*микс)\s*(?:#\s*\d+|\d+)?\s*[•·:\-–—]\s*/i, '')
+                            .trim() || td(mix.name)}
+                    </h3>
                     <p className="text-[11px] text-cat-subtext0 line-clamp-2 mt-0.5 leading-snug flex-1">
                       {mix.seed_artists && mix.seed_artists.length > 0
                         ? t(

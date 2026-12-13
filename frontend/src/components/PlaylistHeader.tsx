@@ -79,6 +79,13 @@ export const PlaylistHeader: React.FC<PlaylistHeaderProps> = ({
     playlist.name.toLowerCase() === 'liked songs';
 
   const displayPlaylistName = td(playlist.name);
+  const headerTitle = isDailyMix
+    ? (playlist.category_title
+        ? td(playlist.category_title)
+        : displayPlaylistName
+            .replace(/^(?:daily\s*mix|микс\s*дня|ежедневный\s*микс)\s*(?:#\s*\d+|\d+)?\s*[•·:\-–—]\s*/i, '')
+            .trim() || displayPlaylistName)
+    : displayPlaylistName;
   const normalizedConfirmInput = deleteConfirmInput.trim().toLowerCase();
   const isDeleteNameValid =
     normalizedConfirmInput.length > 0 &&
@@ -288,14 +295,11 @@ export const PlaylistHeader: React.FC<PlaylistHeaderProps> = ({
 
         {/* Top-Center (Mobile): Playlist Name directly above Cover Photo */}
         <div className="min-w-0 text-center md:hidden px-1">
-          <span className="text-[10px] uppercase tracking-wider text-cat-subtext0 font-semibold block leading-none">
-            {isDailyMix ? t('Daily Mix', 'Плейлист дня') : t('Playlist', 'Плейлист')}
-          </span>
           <h1
-            className="text-base sm:text-lg font-extrabold text-cat-text leading-tight line-clamp-2 mt-0.5"
-            title={displayPlaylistName}
+            className="text-base sm:text-lg font-extrabold text-cat-text leading-tight line-clamp-2"
+            title={headerTitle}
           >
-            {displayPlaylistName}
+            {headerTitle}
           </h1>
         </div>
 
@@ -313,16 +317,6 @@ export const PlaylistHeader: React.FC<PlaylistHeaderProps> = ({
           )}
         </div>
       </div>
-
-      {/* Optional Description on Mobile (centered above photo) */}
-      {playlist.description && (
-        <p
-          className="md:hidden text-xs text-cat-subtext0 text-center truncate -mt-1 mb-2.5 px-4"
-          title={td(playlist.description)}
-        >
-          {td(playlist.description)}
-        </p>
-      )}
 
       {/* Cover Art + Desktop Title & Single-Row Action Buttons */}
       <div className="w-full max-w-full flex flex-col md:flex-row items-center md:items-end gap-4 md:gap-5">
@@ -364,14 +358,11 @@ export const PlaylistHeader: React.FC<PlaylistHeaderProps> = ({
         {/* Desktop Info + Single-Row Action Buttons */}
         <div className="w-full flex-1 min-w-0 flex flex-col gap-3">
           <div className="hidden md:block min-w-0">
-            <span className="text-xs uppercase tracking-wider text-cat-subtext0 font-semibold block">
-              {isDailyMix ? t('Personal Daily Mix', 'Персональный Плейлист дня') : t('Playlist', 'Плейлист')}
-            </span>
             <h1
-              className="text-2xl lg:text-3xl font-extrabold text-cat-text leading-tight truncate mt-0.5"
-              title={displayPlaylistName}
+              className="text-2xl lg:text-3xl font-extrabold text-cat-text leading-tight truncate"
+              title={headerTitle}
             >
-              {displayPlaylistName}
+              {headerTitle}
             </h1>
             {playlist.description && (
               <p
