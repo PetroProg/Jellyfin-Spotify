@@ -4,6 +4,7 @@ import {
   getAccessToken,
   getUserSpotifyToken,
   fetchSpotifyAlbum,
+  inspectSpotifyApiFailure,
   SpotifyTrack
 } from './spotify';
 import {
@@ -262,7 +263,12 @@ async function fetchJsonWithTimeout(
       },
       signal: AbortSignal.timeout(timeoutMs)
     });
-    if (!res.ok) return null;
+    if (!res.ok) {
+      if (res.status === 403 && url.startsWith('https://api.spotify.com/')) {
+        await inspectSpotifyApiFailure(res);
+      }
+      return null;
+    }
     return await res.json();
   } catch (_) {
     return null;
@@ -766,26 +772,8 @@ async function resolveExternalArtistData(
       }));
   }
 
-  if (popularRaw.length < 10 && spotifyId && spotifyToken) {
-    const spTop = await fetchJsonWithTimeout(
-      `https://api.spotify.com/v1/artists/${spotifyId}/top-tracks?market=US`,
-      { headers: { Authorization: `Bearer ${spotifyToken}` } },
-      4500
-    );
-    if (spTop?.tracks && Array.isArray(spTop.tracks)) {
-      for (const t of spTop.tracks) {
-        if (!t || !t.name) continue;
-        popularRaw.push({
-          id: t.id || `sp_${Math.random().toString(36).slice(2, 10)}`,
-          title: t.name,
-          artist: t.artists?.map((a: any) => a.name).join(', ') || canonicalName,
-          album: t.album?.name || '',
-          duration_ms: t.duration_ms || 180000,
-          cover_url: t.album?.images?.[0]?.url || coverUrl || ''
-        });
-      }
-    }
-  }
+  // Note: GET /v1/artists/{id}/top-tracks is blocked (403 Forbidden) in Spotify Personal Tier;
+  // popular tracks are resolved from Deezer and iTunes.
 
   if (albums.length === 0 && spotifyId && spotifyToken) {
     const spAlbums = await fetchJsonWithTimeout(

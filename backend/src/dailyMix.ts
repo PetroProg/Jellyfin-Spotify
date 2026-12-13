@@ -1,6 +1,6 @@
 import fs from 'fs';
 import { db } from './db';
-import { SpotifyTrack, getSpotifyCredentials, getAccessToken } from './spotify';
+import { SpotifyTrack, getSpotifyCredentials, getAccessToken, inspectSpotifyApiFailure } from './spotify';
 import { enqueuePlaylistDownload, cancelPlaylistDownloads, isTrackBlacklistedForUser, isPathInsideMusicDir } from './downloader';
 
 export interface CategoryConfig {
@@ -527,6 +527,9 @@ export async function resolveArtistMetadata(artistName: string, sampleTrackTitle
         `https://api.spotify.com/v1/search?type=artist&limit=2&q=${encodeURIComponent(primary)}`,
         { headers: { Authorization: `Bearer ${token}` } }
       );
+      if (!spRes.ok && spRes.status === 403) {
+        await inspectSpotifyApiFailure(spRes);
+      }
       if (spRes.ok) {
         const spData: any = await spRes.json();
         const spArtist = spData.artists?.items?.[0];

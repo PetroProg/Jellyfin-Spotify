@@ -51,6 +51,16 @@ const EXACT_DYNAMIC_RU_TO_EN: Record<string, string> = {
   'Плейлист дня не найден': 'Daily Mix not found',
   'Аккаунт Spotify не привязан. Подключите его в Настройках.':
     'Spotify account is not connected. Connect it in Settings.',
+  'Spotify API недоступен (403): у владельца приложения в Spotify Developer Dashboard должна быть активная подписка Spotify Premium. Используйте перенос списком (Ctrl+A → Ctrl+C в Spotify → Ctrl+V в разделе «Поиск и импорт»).':
+    'Spotify API unavailable (403): the app owner in Spotify Developer Dashboard must have an active Spotify Premium subscription. Use list import instead (Ctrl+A → Ctrl+C in Spotify → Ctrl+V in "Search & Import").',
+  'Spotify API отклонил доступ (403): убедитесь, что у владельца приложения активен Spotify Premium, а ваш email добавлен в User Management в Spotify Developer Dashboard.':
+    'Spotify API denied access (403): make sure the app owner has an active Spotify Premium subscription and your email is added to User Management in Spotify Developer Dashboard.',
+  'Требуется подключить аккаунт Spotify в настройках для загрузки любимых треков':
+    'Connect your Spotify account in Settings to sync Liked Songs, or paste a track list in "Search & Import"',
+  'Требуется подключить аккаунт Spotify в настройках для загрузки плейлистов':
+    'Connect your Spotify account in Settings to sync playlists, or paste links/track lists in "Search & Import"',
+  'Ключи Spotify удалены. Поиск, публичные ссылки и перенос списком продолжают работать без ключей.':
+    'Spotify keys removed. Search, public links, and list import continue working without keys.',
 };
 
 const EXACT_DYNAMIC_EN_TO_RU: Record<string, string> = {

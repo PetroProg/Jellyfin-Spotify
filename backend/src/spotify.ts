@@ -21,10 +21,77 @@ export interface SpotifyPlaylistData {
 let spotifyAccessToken: string | null = null;
 let tokenExpiresAt = 0;
 
+const SPOTIFY_API_403_COOLDOWN_MS = 6 * 60 * 60 * 1000; // 6 hours
+let spotifyApiCooldownUntil = 0;
+let spotifyApiCooldownReason: 'PREMIUM_REQUIRED' | 'FORBIDDEN' | null = null;
+
+export const SPOTIFY_PREMIUM_REQUIRED_MSG =
+  'Spotify API недоступен (403): у владельца приложения в Spotify Developer Dashboard должна быть активная подписка Spotify Premium. Используйте перенос списком (Ctrl+A → Ctrl+C в Spotify → Ctrl+V в разделе «Поиск и импорт»).';
+
+export function isSpotifyApiInCooldown(): boolean {
+  if (!spotifyApiCooldownUntil) return false;
+  if (Date.now() >= spotifyApiCooldownUntil) {
+    spotifyApiCooldownUntil = 0;
+    spotifyApiCooldownReason = null;
+    return false;
+  }
+  return true;
+}
+
+export function getSpotifyApiCooldownStatus(): {
+  active: boolean;
+  until: string | null;
+  reason: 'PREMIUM_REQUIRED' | 'FORBIDDEN' | null;
+} {
+  const active = isSpotifyApiInCooldown();
+  return {
+    active,
+    until: active ? new Date(spotifyApiCooldownUntil).toISOString() : null,
+    reason: active ? spotifyApiCooldownReason : null
+  };
+}
+
+export function markSpotifyApiForbidden(status: number, bodyText?: string): boolean {
+  if (status !== 403) return false;
+  const text = (bodyText || '').toLowerCase();
+  const isPremiumReq = text.includes('premium subscription required');
+  const isAppForbidden =
+    isPremiumReq ||
+    text.includes('developer.spotify.com') ||
+    text.includes('user not registered in the developer dashboard');
+
+  if (isPremiumReq) {
+    const wasActive = isSpotifyApiInCooldown();
+    spotifyApiCooldownUntil = Date.now() + SPOTIFY_API_403_COOLDOWN_MS;
+    spotifyApiCooldownReason = 'PREMIUM_REQUIRED';
+    if (!wasActive) {
+      console.warn(
+        '[Spotify] API disabled for 6h due to 403 (Spotify Premium required for app owner). Falling back to Deezer/iTunes/Embed.'
+      );
+    }
+    return true;
+  }
+  return isAppForbidden;
+}
+
+export async function inspectSpotifyApiFailure(res: Response): Promise<string> {
+  try {
+    const text = (await res.text()).slice(0, 500);
+    if (res.status === 403) {
+      markSpotifyApiForbidden(403, text);
+    }
+    return text;
+  } catch (_) {
+    return '';
+  }
+}
+
 export function resetSpotifyClientTokenCache(): void {
   spotifyAccessToken = null;
   tokenExpiresAt = 0;
   inFlightTokenPromise = null;
+  spotifyApiCooldownUntil = 0;
+  spotifyApiCooldownReason = null;
 }
 
 const MAX_CONSUMED_STATES = 500;
@@ -49,21 +116,40 @@ function isOAuthStateConsumedOrExpired(sig: string, exp: number): boolean {
 }
 
 export function getSpotifyCredentials() {
-  const envId = process.env.SPOTIFY_CLIENT_ID;
-  const envSecret = process.env.SPOTIFY_CLIENT_SECRET;
+  const envId = (process.env.SPOTIFY_CLIENT_ID || '').trim();
+  const envSecret = (process.env.SPOTIFY_CLIENT_SECRET || '').trim();
 
   const dbIdRow = db.prepare('SELECT value FROM app_settings WHERE key = ?').get('spotify_client_id') as { value: string } | undefined;
   const dbSecretRow = db.prepare('SELECT value FROM app_settings WHERE key = ?').get('spotify_client_secret') as { value: string } | undefined;
 
+  const dbId = (dbIdRow?.value || '').trim();
+  const dbSecret = (dbSecretRow?.value || '').trim();
+
   return {
-    clientId: dbIdRow?.value || envId || '',
-    clientSecret: dbSecretRow?.value || envSecret || ''
+    clientId: dbId || envId || '',
+    clientSecret: dbSecret || envSecret || '',
+    hasDbCredentials: Boolean(dbId && dbSecret),
+    hasEnvCredentials: Boolean(envId && envSecret)
   };
+}
+
+export function clearSpotifyCredentials(): void {
+  const tx = db.transaction(() => {
+    db.prepare("DELETE FROM app_settings WHERE key IN ('spotify_client_id', 'spotify_client_secret')").run();
+    db.prepare(`
+      UPDATE users
+      SET spotify_access_token = NULL, spotify_refresh_token = NULL, spotify_token_expires = NULL,
+          spotify_user_id = NULL, spotify_display_name = NULL
+    `).run();
+  });
+  tx();
+  resetSpotifyClientTokenCache();
 }
 
 let inFlightTokenPromise: Promise<string | null> | null = null;
 
 export async function getAccessToken(): Promise<string | null> {
+  if (isSpotifyApiInCooldown()) return null;
   const { clientId, clientSecret } = getSpotifyCredentials();
   if (!clientId || !clientSecret) return null;
 
@@ -110,7 +196,8 @@ export async function getAccessToken(): Promise<string | null> {
 
 const inFlightUserTokenPromises = new Map<number, Promise<string | null>>();
 
-export async function getUserSpotifyToken(userId: number): Promise<string | null> {
+export async function getUserSpotifyToken(userId: number, options?: { ignoreCooldown?: boolean }): Promise<string | null> {
+  if (!options?.ignoreCooldown && isSpotifyApiInCooldown()) return null;
   const existing = inFlightUserTokenPromises.get(userId);
   if (existing) return existing;
 
@@ -294,8 +381,13 @@ export async function handleSpotifyOAuthCallback(code: string, stateStr: string)
       const meData: any = await meRes.json();
       spotifyUserId = String(meData.id || '').trim().slice(0, 100);
       spotifyDisplayName = String(meData.display_name || meData.id || '').trim().slice(0, 200);
+    } else if (meRes.status === 403) {
+      await inspectSpotifyApiFailure(meRes);
     }
   } catch (_) {}
+
+  spotifyApiCooldownUntil = 0;
+  spotifyApiCooldownReason = null;
 
   db.prepare(`
     UPDATE users
@@ -492,6 +584,9 @@ export async function fetchSpotifyAlbum(albumId: string, userId?: number): Promi
         headers: { 'Authorization': `Bearer ${token}` },
         signal: AbortSignal.timeout(10000)
       });
+      if (!albumRes.ok && albumRes.status === 403) {
+        await inspectSpotifyApiFailure(albumRes);
+      }
       if (albumRes.ok) {
         const aData: any = await albumRes.json();
         const albumName = aData.name || 'Spotify Album';
@@ -605,60 +700,13 @@ export async function fetchSpotifyAlbum(albumId: string, userId?: number): Promi
   throw new Error('Не удалось извлечь треки из альбома Spotify');
 }
 
-export async function fetchSpotifyArtistTopTracks(artistId: string, userId?: number): Promise<SpotifyPlaylistData> {
+export async function fetchSpotifyArtistTopTracks(artistId: string, _userId?: number): Promise<SpotifyPlaylistData> {
   if (!artistId || !/^[a-zA-Z0-9]{15,30}$/.test(artistId)) {
     throw new Error('Некорректный идентификатор исполнителя Spotify');
   }
-  let token: string | null = null;
-  if (userId) {
-    token = await getUserSpotifyToken(userId);
-  }
-  if (!token) {
-    token = await getAccessToken();
-  }
 
-  if (token) {
-    try {
-      const [artistRes, topRes] = await Promise.all([
-        fetch(`https://api.spotify.com/v1/artists/${artistId}`, {
-          headers: { 'Authorization': `Bearer ${token}` },
-          signal: AbortSignal.timeout(10000)
-        }),
-        fetch(`https://api.spotify.com/v1/artists/${artistId}/top-tracks?market=US`, {
-          headers: { 'Authorization': `Bearer ${token}` },
-          signal: AbortSignal.timeout(10000)
-        })
-      ]);
-
-      if (topRes.ok) {
-        const topData: any = await topRes.json();
-        const artistData: any = artistRes.ok ? await artistRes.json() : {};
-        const artistName = artistData.name || topData.tracks?.[0]?.artists?.[0]?.name || 'Spotify Artist';
-        const artistCover = artistData.images?.[0]?.url || topData.tracks?.[0]?.album?.images?.[0]?.url || '';
-
-        const tracks: SpotifyTrack[] = (topData.tracks || []).map((t: any) => ({
-          id: t.id || Math.random().toString(36).substring(7),
-          title: t.name,
-          artist: t.artists?.map((a: any) => a.name).join(', ') || artistName,
-          album: t.album?.name || '',
-          duration_ms: t.duration_ms || 180000,
-          cover_url: t.album?.images?.[0]?.url || artistCover
-        }));
-
-        if (tracks.length > 0) {
-          return {
-            name: artistName,
-            description: `Лучшие треки • ${artistName}`,
-            cover_url: artistCover,
-            tracks
-          };
-        }
-      }
-    } catch (e: any) {
-      console.warn('[Spotify Artist API error, falling back to embed parser]:', e.message);
-    }
-  }
-
+  // Note: GET /v1/artists/{id}/top-tracks is blocked (403 Forbidden) in Spotify Personal Tier;
+  // use the zero-key Embed parser directly to avoid wasted failed API calls.
   const embedUrl = `https://open.spotify.com/embed/artist/${artistId}`;
   const res = await fetch(embedUrl, {
     signal: AbortSignal.timeout(10000),
@@ -723,6 +771,9 @@ export async function fetchSpotifySingleTrackAsPlaylist(trackId: string, userId?
         headers: { 'Authorization': `Bearer ${token}` },
         signal: AbortSignal.timeout(10000)
       });
+      if (!sRes.ok && sRes.status === 403) {
+        await inspectSpotifyApiFailure(sRes);
+      }
       if (sRes.ok) {
         const sData: any = await sRes.json();
         const artist = sData.artists?.map((a: any) => a.name).join(', ') || 'Unknown Artist';
@@ -803,6 +854,9 @@ export async function fetchSpotifyPlaylist(urlOrId: string, userId?: number): Pr
         headers: { 'Authorization': `Bearer ${token}` },
         signal: AbortSignal.timeout(10000)
       });
+      if (!playlistRes.ok && playlistRes.status === 403) {
+        await inspectSpotifyApiFailure(playlistRes);
+      }
       if (playlistRes.ok) {
         const pData: any = await playlistRes.json();
         const tracks: SpotifyTrack[] = [];
@@ -984,6 +1038,9 @@ export async function resolveSpotifyTrackDetails(trackId: string): Promise<Spoti
         headers: { Authorization: `Bearer ${token}` },
         signal: AbortSignal.timeout(8000)
       });
+      if (!res.ok && res.status === 403) {
+        await inspectSpotifyApiFailure(res);
+      }
       if (res.ok) {
         const data: any = await res.json();
         result.title = data.name;
@@ -1328,10 +1385,13 @@ export async function searchExternalTracks(query: string, limit: number = 12, us
       token = await getAccessToken();
     }
     if (token) {
-      const res = await fetch(`https://api.spotify.com/v1/search?type=track&limit=${Math.min(fetchLimit, 25)}&q=${encodeURIComponent(cleanQ)}`, {
+      const res = await fetch(`https://api.spotify.com/v1/search?type=track&limit=${Math.min(fetchLimit, 10)}&q=${encodeURIComponent(cleanQ)}`, {
         headers: { Authorization: `Bearer ${token}` },
         signal: AbortSignal.timeout(4000)
       });
+      if (!res.ok && res.status === 403) {
+        await inspectSpotifyApiFailure(res);
+      }
       if (res.ok) {
         const data: any = await res.json();
         const items = data.tracks?.items || [];
@@ -1532,7 +1592,10 @@ export async function searchSpotifyTracks(query: string, limit: number = 12, use
 }
 
 export async function fetchSpotifyLikedSongs(userId: number): Promise<SpotifyPlaylistData> {
-  const token = await getUserSpotifyToken(userId);
+  if (isSpotifyApiInCooldown() && spotifyApiCooldownReason === 'PREMIUM_REQUIRED') {
+    throw new Error(SPOTIFY_PREMIUM_REQUIRED_MSG);
+  }
+  const token = await getUserSpotifyToken(userId, { ignoreCooldown: true });
   if (!token) {
     throw new Error('Требуется подключить аккаунт Spotify в настройках для загрузки любимых треков');
   }
@@ -1548,7 +1611,15 @@ export async function fetchSpotifyLikedSongs(userId: number): Promise<SpotifyPla
       signal: AbortSignal.timeout(10000)
     });
     if (!res.ok) {
-      const err = await res.text();
+      const err = await inspectSpotifyApiFailure(res);
+      if (res.status === 403) {
+        if (err.toLowerCase().includes('premium subscription required')) {
+          throw new Error(SPOTIFY_PREMIUM_REQUIRED_MSG);
+        }
+        throw new Error(
+          'Spotify API отклонил доступ (403): убедитесь, что у владельца приложения активен Spotify Premium, а ваш email добавлен в User Management в Spotify Developer Dashboard.'
+        );
+      }
       throw new Error(`Ошибка загрузки любимых треков (${res.status}): ${err}`);
     }
     const data: any = await res.json();
@@ -1584,7 +1655,10 @@ export interface SpotifyUserPlaylistInfo {
 }
 
 export async function fetchSpotifyUserPlaylists(userId: number): Promise<SpotifyUserPlaylistInfo[]> {
-  const token = await getUserSpotifyToken(userId);
+  if (isSpotifyApiInCooldown() && spotifyApiCooldownReason === 'PREMIUM_REQUIRED') {
+    throw new Error(SPOTIFY_PREMIUM_REQUIRED_MSG);
+  }
+  const token = await getUserSpotifyToken(userId, { ignoreCooldown: true });
   if (!token) {
     throw new Error('Требуется подключить аккаунт Spotify в настройках для загрузки плейлистов');
   }
@@ -1600,7 +1674,15 @@ export async function fetchSpotifyUserPlaylists(userId: number): Promise<Spotify
       signal: AbortSignal.timeout(10000)
     });
     if (!res.ok) {
-      const err = await res.text();
+      const err = await inspectSpotifyApiFailure(res);
+      if (res.status === 403) {
+        if (err.toLowerCase().includes('premium subscription required')) {
+          throw new Error(SPOTIFY_PREMIUM_REQUIRED_MSG);
+        }
+        throw new Error(
+          'Spotify API отклонил доступ (403): убедитесь, что у владельца приложения активен Spotify Premium, а ваш email добавлен в User Management в Spotify Developer Dashboard.'
+        );
+      }
       throw new Error(`Ошибка загрузки плейлистов Spotify (${res.status}): ${err}`);
     }
     const data: any = await res.json();
@@ -1659,11 +1741,14 @@ export async function parseTrackListText(text: string, userId?: number): Promise
           }
           resolvedSingleTrackCount++;
           const trackId = entity.id;
-          if (token) {
+          if (token && !isSpotifyApiInCooldown()) {
             const sRes = await fetch(`https://api.spotify.com/v1/tracks/${trackId}`, {
               headers: { 'Authorization': `Bearer ${token}` },
               signal: AbortSignal.timeout(8000)
             });
+            if (!sRes.ok && sRes.status === 403) {
+              await inspectSpotifyApiFailure(sRes);
+            }
             if (sRes.ok) {
               const sData: any = await sRes.json();
               rawTracks.push({

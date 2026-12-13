@@ -26,7 +26,9 @@ import {
   parseTrackListText,
   getUserSpotifyToken,
   resolveDeezerTrackInfo,
-  resetSpotifyClientTokenCache
+  resetSpotifyClientTokenCache,
+  clearSpotifyCredentials,
+  getSpotifyApiCooldownStatus
 } from './spotify';
 import { 
   enqueuePlaylistDownload, 
@@ -2333,7 +2335,10 @@ server.get('/api/spotify/status', { preHandler: [(server as any).authenticate] }
 
   return {
     hasCredentials,
+    hasDbCredentials: creds.hasDbCredentials,
+    hasEnvCredentials: creds.hasEnvCredentials,
     isConnected,
+    apiCooldown: getSpotifyApiCooldownStatus(),
     clientId: userIsAdmin ? (creds.clientId || '') : (creds.clientId ? `${creds.clientId.slice(0, 6)}...` : ''),
     redirectUri,
     spotifyDisplayName: userRow?.spotify_display_name || userRow?.spotify_user_id || null,
@@ -2369,6 +2374,23 @@ server.post('/api/spotify/credentials', { preHandler: [(server as any).authentic
   resetSpotifyClientTokenCache();
 
   return { success: true, message: 'Ключи Spotify успешно сохранены' };
+});
+
+server.delete('/api/spotify/credentials', { preHandler: [(server as any).authenticate] }, async (req: any, reply: any) => {
+  if (!isAdmin(req)) {
+    return reply.status(403).send({ error: 'Доступ разрешен только администратору' });
+  }
+
+  const limitCheck = consumeRateLimit('sp_creds_del:' + req.user.id, 10, 60000);
+  if (limitCheck.blocked) {
+    return reply.status(429).send({ error: `Слишком много запросов. Подождите ${limitCheck.retryAfterSec || 60} сек.` });
+  }
+
+  clearSpotifyCredentials();
+  return {
+    success: true,
+    message: 'Ключи Spotify удалены. Поиск, публичные ссылки и перенос списком продолжают работать без ключей.'
+  };
 });
 
 server.get('/api/spotify/auth-url', { preHandler: [(server as any).authenticate] }, async (req: any, reply: any) => {
@@ -2582,7 +2604,9 @@ server.post('/api/spotify/import-liked', { preHandler: [(server as any).authenti
       message: `Найдено новых треков для догрузки: ${needDownload.length}. Треки с сайта не удаляются и остаются в сохранности.`
     };
   } catch (err: any) {
-    return reply.status(500).send({ error: err.message || 'Ошибка импорта любимых треков' });
+    const msg = String(err?.message || 'Ошибка импорта любимых треков');
+    const code = msg.includes('(403)') ? 403 : msg.includes('Требуется подключить аккаунт Spotify') ? 400 : 500;
+    return reply.status(code).send({ error: msg });
   }
 });
 
@@ -2667,7 +2691,9 @@ server.post('/api/spotify/import-user-playlists', { preHandler: [(server as any)
     };
   } catch (err: any) {
     activeUserPlaylistsImports.delete(req.user.id);
-    return reply.status(500).send({ error: err.message || 'Ошибка импорта плейлистов' });
+    const msg = String(err?.message || 'Ошибка импорта плейлистов');
+    const code = msg.includes('(403)') ? 403 : msg.includes('Требуется подключить аккаунт Spotify') ? 400 : 500;
+    return reply.status(code).send({ error: msg });
   }
 });
 

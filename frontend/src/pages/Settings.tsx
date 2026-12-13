@@ -61,7 +61,14 @@ interface SettingsProps {
 
 interface SpotifyOAuthStatus {
   hasCredentials: boolean;
+  hasDbCredentials?: boolean;
+  hasEnvCredentials?: boolean;
   isConnected: boolean;
+  apiCooldown?: {
+    active: boolean;
+    until: string | null;
+    reason: 'PREMIUM_REQUIRED' | 'FORBIDDEN' | null;
+  };
   updatedAt: string | null;
   clientId: string;
   redirectUri: string;
@@ -179,6 +186,7 @@ export const Settings: React.FC<SettingsProps> = ({ onBack }) => {
   const [spotifyClientSecret, setSpotifyClientSecret] = useState('');
   const [showSpotifySecret, setShowSpotifySecret] = useState(false);
   const [savingSpotifyKeys, setSavingSpotifyKeys] = useState(false);
+  const [deletingSpotifyKeys, setDeletingSpotifyKeys] = useState(false);
   const [connectingSpotify, setConnectingSpotify] = useState(false);
   const [showSpotifyGuide, setShowSpotifyGuide] = useState(false);
   const [copiedUri, setCopiedUri] = useState(false);
@@ -399,6 +407,8 @@ export const Settings: React.FC<SettingsProps> = ({ onBack }) => {
       setSpotifyStatus(data);
       if (data.clientId && !spotifyClientId) {
         setSpotifyClientId(data.clientId);
+      } else if (!data.hasCredentials) {
+        setSpotifyClientId('');
       }
     } catch (e) {
       console.warn('Could not fetch Spotify status:', e);
@@ -637,6 +647,39 @@ export const Settings: React.FC<SettingsProps> = ({ onBack }) => {
     }
   };
 
+  const handleDeleteSpotifyCredentials = async () => {
+    const ok = await confirmDialog({
+      title: t('Remove Spotify API keys?', 'Удалить ключи Spotify API?'),
+      message: t(
+        'This will remove saved Client ID / Client Secret and disconnect Spotify OAuth. Public Spotify links, search (Deezer/iTunes), and Ctrl+A → Ctrl+C list import will continue working without keys.',
+        'Сохраненные Client ID / Client Secret будут удалены, а OAuth-привязка отключена. Публичные ссылки Spotify, поиск (Deezer/iTunes) и перенос списком Ctrl+A → Ctrl+C продолжат работать без ключей.'
+      ),
+      confirmText: t('Remove Keys', 'Удалить ключи'),
+      cancelText: t('Cancel', 'Отмена'),
+      isDestructive: true
+    });
+    if (!ok) return;
+
+    setDeletingSpotifyKeys(true);
+    try {
+      const res = await apiRequest<{ message?: string }>('/spotify/credentials', { method: 'DELETE' });
+      setSpotifyClientId('');
+      setSpotifyClientSecret('');
+      toast.info(
+        res.message ||
+          t(
+            'Spotify keys removed. Standalone mode is active.',
+            'Ключи Spotify удалены. Активирован автономный режим.'
+          )
+      );
+      await loadSpotifyStatus();
+    } catch (err: any) {
+      toast.error(err.message || t('Failed to remove Spotify keys', 'Не удалось удалить ключи Spotify'));
+    } finally {
+      setDeletingSpotifyKeys(false);
+    }
+  };
+
   const handleConnectSpotify = async () => {
     setConnectingSpotify(true);
     try {
@@ -693,6 +736,7 @@ export const Settings: React.FC<SettingsProps> = ({ onBack }) => {
       setLikedJob(active || null);
     } catch (err: any) {
       toast.error(err.message || t('Failed to import Liked Songs', 'Ошибка импорта любимых треков'));
+      loadSpotifyStatus();
     } finally {
       setImportingLiked(false);
     }
@@ -712,6 +756,7 @@ export const Settings: React.FC<SettingsProps> = ({ onBack }) => {
       );
     } catch (err: any) {
       toast.error(err.message || t('Failed to import playlists from Spotify', 'Ошибка импорта плейлистов из Spotify'));
+      loadSpotifyStatus();
     } finally {
       setImportingPlaylists(false);
     }
@@ -916,20 +961,24 @@ export const Settings: React.FC<SettingsProps> = ({ onBack }) => {
                   <h2 className="font-bold text-base text-cat-text">
                     {t('Spotify Integration', 'Интеграция со Spotify')}
                   </h2>
-                  {spotifyStatus?.isConnected ? (
+                  {spotifyStatus?.apiCooldown?.active ? (
+                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-cat-yellow/20 text-cat-yellow border border-cat-yellow/30">
+                      <AlertTriangle className="w-3 h-3" /> {t('403 • Premium required', '403 • Нужен Premium')}
+                    </span>
+                  ) : spotifyStatus?.isConnected ? (
                     <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-cat-green/20 text-cat-green border border-cat-green/30">
-                      <CheckCircle2 className="w-3 h-3" /> {t('Connected (No limits)', 'Подключено (Без лимитов)')}
+                      <CheckCircle2 className="w-3 h-3" /> {t('OAuth Connected', 'OAuth подключен')}
                     </span>
                   ) : (
                     <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-cat-surface0 text-cat-subtext0">
-                      {t('Guest mode (up to 100 tracks)', 'Гостевой режим (до 100 треков)')}
+                      {t('Standalone mode (No keys needed)', 'Автономный режим (без ключей)')}
                     </span>
                   )}
                 </div>
-                <p className="text-xs text-cat-subtext0 mt-0.5">
+                <p className="text-xs text-cat-subtext0 mt-0.5 leading-relaxed">
                   {t(
-                    'Connect your personal Spotify account to import playlists of any size (100+ tracks)',
-                    'Привяжите личный аккаунт Spotify для импорта плейлистов любого размера (100+ треков)'
+                    'Public Spotify links, search (Deezer/iTunes), and Ctrl+A → Ctrl+C list transfer in "Search & Import" work without API keys or Premium. API keys are optional and require Spotify Premium.',
+                    'Публичные ссылки Spotify, поиск (Deezer/iTunes) и перенос списком Ctrl+A → Ctrl+C в «Поиск и импорт» работают без ключей и без Premium. Ключи API опциональны и требуют Spotify Premium.'
                   )}
                 </p>
               </div>
@@ -973,6 +1022,39 @@ export const Settings: React.FC<SettingsProps> = ({ onBack }) => {
               )
             )}
           </div>
+
+          {spotifyStatus?.apiCooldown?.active && (
+            <div className="mb-4 p-4 rounded-2xl bg-cat-yellow/10 border border-cat-yellow/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-start gap-3">
+                <AlertTriangle className="w-5 h-5 text-cat-yellow shrink-0 mt-0.5" />
+                <div className="text-xs text-cat-subtext1 leading-relaxed">
+                  <p className="font-bold text-cat-text mb-0.5">
+                    {t(
+                      'Spotify Web API blocked (403 — Spotify Premium required)',
+                      'Spotify Web API заблокирован (403 — требуется Spotify Premium)'
+                    )}
+                  </p>
+                  <p>
+                    {t(
+                      'The app owner account in Spotify Developer Dashboard does not have an active Spotify Premium subscription. API requests are paused for 6h so search and public links run without delay via Deezer, iTunes, and Embed. To transfer 100+ track playlists or Liked Songs without Premium, copy tracks in Spotify (Ctrl+A → Ctrl+C) and paste them in "Search & Import".',
+                      'У владельца приложения в Spotify Developer Dashboard нет активной подписки Spotify Premium. Запросы к API приостановлены на 6 ч, чтобы поиск и публичные ссылки работали без задержек через Deezer, iTunes и Embed. Для переноса больших плейлистов и «Любимых треков» без Premium выделите треки в Spotify (Ctrl+A → Ctrl+C) и вставьте в разделе «Поиск и импорт».'
+                    )}
+                  </p>
+                </div>
+              </div>
+              {isAdminAccount && (spotifyStatus?.hasDbCredentials ?? spotifyStatus?.hasCredentials) && (
+                <button
+                  type="button"
+                  onClick={handleDeleteSpotifyCredentials}
+                  disabled={deletingSpotifyKeys}
+                  className="px-3.5 py-2 rounded-xl bg-cat-red/15 hover:bg-cat-red/25 text-cat-red font-bold text-xs transition-colors flex items-center gap-1.5 shrink-0 self-start sm:self-center cursor-pointer disabled:opacity-50"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>{t('Remove Keys', 'Удалить ключи')}</span>
+                </button>
+              )}
+            </div>
+          )}
 
           {spotifyStatus?.isConnected && (
             <div className="mb-5 p-4 rounded-2xl bg-gradient-to-br from-cat-mauve/15 via-cat-surface0/50 to-cat-pink/15 border border-cat-mauve/30 space-y-3">
@@ -1088,8 +1170,8 @@ export const Settings: React.FC<SettingsProps> = ({ onBack }) => {
                 <HelpCircle className="w-4 h-4 text-cat-mauve" />
                 <span>
                   {t(
-                    'How to get your Client ID & Client Secret (takes 1 minute)',
-                    'Как получить Client ID и Client Secret (занимает 1 минуту)'
+                    'Optional: How to connect Spotify API (Personal Tier — requires Spotify Premium)',
+                    'Опционально: как подключить Spotify API (Personal Tier — нужен Spotify Premium)'
                   )}
                 </span>
               </span>
@@ -1098,6 +1180,25 @@ export const Settings: React.FC<SettingsProps> = ({ onBack }) => {
 
             {showSpotifyGuide && (
               <div className="mt-2 p-4 rounded-2xl bg-cat-surface0/40 border border-cat-surface1/30 text-xs text-cat-subtext0 space-y-2.5 leading-relaxed">
+                <div className="p-3 rounded-xl bg-cat-crust/60 border border-cat-surface1/40 text-[11px] text-cat-subtext1 space-y-1">
+                  <p className="font-bold text-cat-text">
+                    {t('Spotify Personal Tier requirements:', 'Правила Spotify Personal Tier:')}
+                  </p>
+                  <p>
+                    •{' '}
+                    {t(
+                      'Without Spotify Premium, skip this setup — public links and Ctrl+A → Ctrl+C → Ctrl+V list import work without API keys.',
+                      'Без подписки Spotify Premium ключи создавать не нужно — публичные ссылки и перенос списком Ctrl+A → Ctrl+C → Ctrl+V работают без них.'
+                    )}
+                  </p>
+                  <p>
+                    •{' '}
+                    {t(
+                      'The app owner account in Dashboard must have an active Spotify Premium subscription, and up to 5 users can be added by email under "User Management".',
+                      'У владельца приложения в Dashboard должна быть активна подписка Spotify Premium, а в разделе «User Management» можно добавить по email до 5 пользователей.'
+                    )}
+                  </p>
+                </div>
                 <p>
                   1. {t('Open', 'Откройте')}{' '}
                   <a
@@ -1112,7 +1213,8 @@ export const Settings: React.FC<SettingsProps> = ({ onBack }) => {
                 </p>
                 <p>
                   2. {t('Click', 'Нажмите')} <strong className="text-cat-text">«Create app»</strong>,{' '}
-                  {t('enter any name (e.g.', 'укажите любое имя (например,')} <code>Jellyfy</code>
+                  {t('enter a name without the word "Spotify" (e.g.', 'укажите имя без слова «Spotify» (например,')}{' '}
+                  <code>Jellyfy</code>
                   {t(') and description.', ') и описание.')}
                 </p>
                 <div>
@@ -1212,6 +1314,22 @@ export const Settings: React.FC<SettingsProps> = ({ onBack }) => {
                     <ExternalLink className="w-4 h-4" />
                   )}
                   <span>{t('Connect Spotify Account', 'Подключить аккаунт Spotify')}</span>
+                </button>
+              )}
+
+              {isAdminAccount && (spotifyStatus?.hasDbCredentials ?? spotifyStatus?.hasCredentials) && (
+                <button
+                  type="button"
+                  onClick={handleDeleteSpotifyCredentials}
+                  disabled={deletingSpotifyKeys}
+                  className="px-4 py-2.5 rounded-2xl bg-cat-red/15 hover:bg-cat-red/25 text-cat-red font-bold text-xs transition-all disabled:opacity-40 cursor-pointer flex items-center gap-2"
+                >
+                  {deletingSpotifyKeys ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Trash2 className="w-3.5 h-3.5" />
+                  )}
+                  <span>{t('Remove Keys', 'Удалить ключи')}</span>
                 </button>
               )}
             </div>

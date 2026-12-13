@@ -41,6 +41,7 @@ export const LikedSongs: React.FC<LikedSongsProps> = ({ onBack }) => {
   const [addToPlaylistTrack, setAddToPlaylistTrack] = useState<Track | null>(null);
   const [activeJob, setActiveJob] = useState<DownloadJob | null>(null);
   const [syncingSpotify, setSyncingSpotify] = useState(false);
+  const [spotifyConnected, setSpotifyConnected] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
 
   const isDownloaded = useOfflineStore((s) => s.downloadedIds.includes(LIKED_PLAYLIST_ID));
@@ -122,6 +123,13 @@ export const LikedSongs: React.FC<LikedSongsProps> = ({ onBack }) => {
 
   useEffect(() => {
     loadLikes();
+    apiRequest<{ isConnected?: boolean; apiCooldown?: { active?: boolean } }>('/spotify/status', {
+      silentOffline: true
+    })
+      .then((st) => {
+        setSpotifyConnected(Boolean(st?.isConnected && !st?.apiCooldown?.active));
+      })
+      .catch(() => {});
   }, []);
 
   useEffect(() => {
@@ -171,6 +179,9 @@ export const LikedSongs: React.FC<LikedSongsProps> = ({ onBack }) => {
       loadLikes();
     } catch (err: any) {
       toast.error(err.message || t('Failed to sync with Spotify', 'Ошибка синхронизации со Spotify'));
+      if (err?.status === 403) {
+        setSpotifyConnected(false);
+      }
     } finally {
       setSyncingSpotify(false);
     }
@@ -392,27 +403,29 @@ export const LikedSongs: React.FC<LikedSongsProps> = ({ onBack }) => {
               )}
             </button>
 
-            <button
-              onClick={handleSyncSpotify}
-              disabled={Boolean(syncingSpotify || (activeJob && (activeJob.status === 'downloading' || activeJob.status === 'pending')))}
-              title={t(
-                'Sync with Spotify: downloads missing tracks from your Spotify account without deleting any tracks on the site',
-                'Синхронизировать со Spotify: догрузит треки из аккаунта Spotify без удаления треков с сайта'
-              )}
-              className="flex items-center gap-1.5 px-3.5 py-2.5 rounded-full bg-cat-surface0 hover:bg-cat-surface1 text-cat-subtext0 hover:text-cat-mauve active:scale-95 transition-all text-xs font-semibold disabled:opacity-50 cursor-pointer shrink-0"
-            >
-              {syncingSpotify || (activeJob && (activeJob.status === 'downloading' || activeJob.status === 'pending')) ? (
-                <>
-                  <Loader2 className="w-4 h-4 animate-spin text-cat-mauve" />
-                  <span className="hidden sm:inline">{t('Syncing...', 'Синхронизация...')}</span>
-                </>
-              ) : (
-                <>
-                  <RefreshCw className="w-4 h-4 text-cat-mauve" />
-                  <span className="hidden sm:inline">{t('Sync Spotify', 'Синхронизировать Spotify')}</span>
-                </>
-              )}
-            </button>
+            {spotifyConnected && (
+              <button
+                onClick={handleSyncSpotify}
+                disabled={Boolean(syncingSpotify || (activeJob && (activeJob.status === 'downloading' || activeJob.status === 'pending')))}
+                title={t(
+                  'Sync with Spotify: downloads missing tracks from your Spotify account without deleting any tracks on the site',
+                  'Синхронизировать со Spotify: догрузит треки из аккаунта Spotify без удаления треков с сайта'
+                )}
+                className="flex items-center gap-1.5 px-3.5 py-2.5 rounded-full bg-cat-surface0 hover:bg-cat-surface1 text-cat-subtext0 hover:text-cat-mauve active:scale-95 transition-all text-xs font-semibold disabled:opacity-50 cursor-pointer shrink-0"
+              >
+                {syncingSpotify || (activeJob && (activeJob.status === 'downloading' || activeJob.status === 'pending')) ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin text-cat-mauve" />
+                    <span className="hidden sm:inline">{t('Syncing...', 'Синхронизация...')}</span>
+                  </>
+                ) : (
+                  <>
+                    <RefreshCw className="w-4 h-4 text-cat-mauve" />
+                    <span className="hidden sm:inline">{t('Sync Spotify', 'Синхронизировать Spotify')}</span>
+                  </>
+                )}
+              </button>
+            )}
           </div>
         </div>
       </div>

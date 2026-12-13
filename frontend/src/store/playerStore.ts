@@ -2899,7 +2899,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
       navigator.mediaSession.metadata = new MediaMetadata({
         title: track.title,
         artist: track.artist,
-        album: track.album || 'Jellyfin Spotify',
+        album: track.album || 'Jellyfy',
         artwork: [
           { src: track.cover_url || '/favicon.svg', sizes: '512x512', type: 'image/png' },
           { src: '/pwa-512x512.png', sizes: '512x512', type: 'image/png' },

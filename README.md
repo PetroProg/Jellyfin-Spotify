@@ -143,7 +143,7 @@ Access the application at `https://<node-name>.<tailnet-domain>.ts.net:10443`. A
 
 ### 5. Spotify Web API (Optional)
 
-Public Spotify playlists are parsed without credentials. For extended metadata lookups, create an application in the [Spotify Developer Dashboard](https://developer.spotify.com/dashboard) and configure `SPOTIFY_CLIENT_ID` and `SPOTIFY_CLIENT_SECRET` either in `.env` or via the in-app **Settings** view.
+Public Spotify links (tracks, albums, artists, and playlists up to 100 tracks), multi-source search (Deezer/iTunes), and bulk track-list paste import work out of the box without credentials or Spotify Premium. For optional Spotify Web API and OAuth synchronization (Spotify **Personal Tier** — requires an active **Spotify Premium** subscription on the app owner account and supports up to 5 allowlisted users in *User Management*), create an application in the [Spotify Developer Dashboard](https://developer.spotify.com/dashboard) and configure `SPOTIFY_CLIENT_ID` and `SPOTIFY_CLIENT_SECRET` either in `.env` or via the in-app **Settings** view.
 
 ---
 
