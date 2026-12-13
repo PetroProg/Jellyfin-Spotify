@@ -23,6 +23,7 @@ import { useNavigationStore } from './store/navigationStore';
 import { useOfflineStore } from './store/offlineStore';
 import { ToastContainer } from './components/ToastContainer';
 import { ConfirmModal } from './components/ConfirmModal';
+import { PlaylistTrashModal } from './components/PlaylistTrashModal';
 import { DevicePickerModal } from './components/DevicePickerModal';
 import { toast } from './store/toastStore';
 import { useSyncStore } from './store/syncStore';
@@ -56,12 +57,16 @@ export const App: React.FC = () => {
   const [newPlaylistName, setNewPlaylistName] = useState('');
   const [newPlaylistDesc, setNewPlaylistDesc] = useState('');
 
+  // Playlist Trash Modal
+  const [showTrashModal, setShowTrashModal] = useState(false);
+  const [trashCount, setTrashCount] = useState(0);
+
   const isFullPlayerOpen = usePlayerStore((s) => s.isFullPlayerOpen);
 
-  const modalsRef = useRef({ showCreateModal, isQueueOpen });
+  const modalsRef = useRef({ showCreateModal, showTrashModal, isQueueOpen });
   useEffect(() => {
-    modalsRef.current = { showCreateModal, isQueueOpen };
-  }, [showCreateModal, isQueueOpen]);
+    modalsRef.current = { showCreateModal, showTrashModal, isQueueOpen };
+  }, [showCreateModal, showTrashModal, isQueueOpen]);
 
   const navStateRef = useRef({ currentTab, selectedPlaylistId, selectedArtistName });
   useEffect(() => {
@@ -208,6 +213,11 @@ export const App: React.FC = () => {
         return;
       }
 
+      if (modalsRef.current.showTrashModal) {
+        setShowTrashModal(false);
+        return;
+      }
+
       if (modalsRef.current.isQueueOpen) {
         setQueueOpen(false);
         return;
@@ -271,6 +281,11 @@ export const App: React.FC = () => {
       return;
     }
 
+    if (showTrashModal) {
+      setShowTrashModal(false);
+      return;
+    }
+
     if (isQueueOpen) {
       setQueueOpen(false);
       return;
@@ -320,6 +335,14 @@ export const App: React.FC = () => {
     };
   }, []);
 
+  const loadTrashCount = async () => {
+    if (!isAuthenticated) return;
+    try {
+      const data = await apiRequest<{ playlists: any[] }>('/playlists/trash', { silentOffline: true });
+      setTrashCount(Array.isArray(data.playlists) ? data.playlists.length : 0);
+    } catch (_) {}
+  };
+
   const loadPlaylists = async () => {
     if (!isAuthenticated) return;
     try {
@@ -336,6 +359,7 @@ export const App: React.FC = () => {
         setPlaylists(getAllOfflinePlaylists());
       }
     }
+    loadTrashCount();
   };
 
   useEffect(() => {
@@ -344,11 +368,15 @@ export const App: React.FC = () => {
       usePlayerStore.getState().loadLikes();
     }
 
-    const handleBlacklisted = () => {
+    const handlePlaylistsRefresh = () => {
       loadPlaylists();
     };
-    window.addEventListener('jellyfy:track_blacklisted', handleBlacklisted);
-    return () => window.removeEventListener('jellyfy:track_blacklisted', handleBlacklisted);
+    window.addEventListener('jellyfy:track_blacklisted', handlePlaylistsRefresh);
+    window.addEventListener('jellyfy:playlists_updated', handlePlaylistsRefresh);
+    return () => {
+      window.removeEventListener('jellyfy:track_blacklisted', handlePlaylistsRefresh);
+      window.removeEventListener('jellyfy:playlists_updated', handlePlaylistsRefresh);
+    };
   }, [isAuthenticated]);
 
   const handleCreatePlaylist = async (e: React.FormEvent) => {
@@ -412,6 +440,8 @@ export const App: React.FC = () => {
           selectedPlaylistId={selectedPlaylistId}
           onSelectPlaylist={handleSelectPlaylist}
           onCreatePlaylist={() => setShowCreateModal(true)}
+          trashCount={trashCount}
+          onOpenTrash={() => setShowTrashModal(true)}
         />
 
         {/* Center Main Content Area */}
@@ -419,6 +449,8 @@ export const App: React.FC = () => {
           {currentTab === 'home' && (
             <Home
               playlists={playlists}
+              trashCount={trashCount}
+              onOpenTrash={() => setShowTrashModal(true)}
               onSelectPlaylist={handleSelectPlaylist}
               onCreatePlaylist={() => setShowCreateModal(true)}
               onOpenImport={() => navigateTo('search', null, true)}
@@ -550,6 +582,16 @@ export const App: React.FC = () => {
 
       {/* Toast Notifications */}
       <ToastContainer />
+
+      {/* Playlist Trash Modal (7-day recovery) */}
+      <PlaylistTrashModal
+        isOpen={showTrashModal}
+        onClose={() => setShowTrashModal(false)}
+        onRestored={() => {
+          loadPlaylists();
+        }}
+        onCountChange={(count) => setTrashCount(count)}
+      />
 
       {/* Modern Confirmation Modal */}
       <ConfirmModal />

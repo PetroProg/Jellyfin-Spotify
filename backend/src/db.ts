@@ -243,6 +243,9 @@ try {
   db.exec('ALTER TABLE playlists ADD COLUMN daily_mix_tracks_json TEXT;');
 } catch (_) {}
 try {
+  db.exec('ALTER TABLE playlists ADD COLUMN deleted_at DATETIME DEFAULT NULL;');
+} catch (_) {}
+try {
   db.exec(`
     CREATE TABLE IF NOT EXISTS user_settings (
       user_id INTEGER NOT NULL,
@@ -359,6 +362,7 @@ try {
     CREATE INDEX IF NOT EXISTS idx_liked_tracks_track_id ON liked_tracks(track_id);
     CREATE INDEX IF NOT EXISTS idx_playlists_user_daily ON playlists(user_id, is_daily_mix);
     CREATE INDEX IF NOT EXISTS idx_playlists_user_daily_date ON playlists(user_id, is_daily_mix, daily_mix_date);
+    CREATE INDEX IF NOT EXISTS idx_playlists_user_deleted ON playlists(user_id, deleted_at);
     CREATE INDEX IF NOT EXISTS idx_blacklist_user_id ON blacklist(user_id);
     CREATE INDEX IF NOT EXISTS idx_blacklist_user_spotify ON blacklist(user_id, spotify_id);
     CREATE INDEX IF NOT EXISTS idx_download_jobs_user_status ON download_jobs(user_id, status);

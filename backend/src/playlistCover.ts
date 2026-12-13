@@ -412,7 +412,7 @@ export function initPlaylistCoversBackfill(db: any): void {
     const rows = db.prepare(`
       SELECT id, name, description 
       FROM playlists 
-      WHERE cover_url IS NULL OR cover_url = '' OR cover_url = '-'
+      WHERE deleted_at IS NULL AND (cover_url IS NULL OR cover_url = '' OR cover_url = '-')
     `).all() as Array<{ id: number; name: string; description?: string }>;
 
     if (!rows || rows.length === 0) return;

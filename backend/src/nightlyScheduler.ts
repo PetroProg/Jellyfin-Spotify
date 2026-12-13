@@ -2,6 +2,7 @@ import { db } from './db';
 import { getOrGenerateDailyMixes, getTodayDateKey, getLocalTimeParts } from './dailyMix';
 import { isUserOnline, isUserPlayingMusic, isAnyUserPlayingMusic } from './sync';
 import { upgradeSingleTrackFile, getUpgradeProgress } from './downloader';
+import { purgeExpiredTrashedPlaylists } from './playlistTrash';
 
 let schedulerInterval: NodeJS.Timeout | null = null;
 let isJobRunning = false;
@@ -25,6 +26,12 @@ export async function checkAndRunNightlyMixes(): Promise<void> {
   isJobRunning = true;
 
   try {
+    try {
+      purgeExpiredTrashedPlaylists();
+    } catch (trashErr: any) {
+      console.warn('[PlaylistTrash] Periodic purge error:', trashErr?.message || trashErr);
+    }
+
     const users = db.prepare(`
       SELECT id, username, display_name,
              COALESCE(timezone, 'Europe/Kyiv') as timezone,
@@ -43,7 +50,7 @@ export async function checkAndRunNightlyMixes(): Promise<void> {
         SELECT COUNT(*) as cnt FROM (
           SELECT t.id FROM tracks t
           JOIN playlist_tracks pt ON pt.track_id = t.id
-          JOIN playlists p ON p.id = pt.playlist_id AND COALESCE(p.is_daily_mix, 0) = 0
+          JOIN playlists p ON p.id = pt.playlist_id AND COALESCE(p.is_daily_mix, 0) = 0 AND p.deleted_at IS NULL
           WHERE p.user_id = ?
           UNION
           SELECT lt.track_id FROM liked_tracks lt WHERE lt.user_id = ?

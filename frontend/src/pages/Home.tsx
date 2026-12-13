@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Play, Plus, Music2, Download, Heart, Sparkles, RefreshCw, Loader2 } from 'lucide-react';
+import { Play, Plus, Music2, Download, Heart, Sparkles, RefreshCw, Loader2, Trash2 } from 'lucide-react';
 import { ScrollToTopButton } from '../components/ScrollToTopButton';
 import { Playlist, Track } from '../types';
 import { useAuthStore } from '../store/authStore';
@@ -10,6 +10,8 @@ import { useI18nStore, formatTrackCount } from '../store/i18nStore';
 
 interface HomeProps {
   playlists: Playlist[];
+  trashCount?: number;
+  onOpenTrash?: () => void;
   onSelectPlaylist: (id: number) => void;
   onCreatePlaylist: () => void;
   onOpenImport: () => void;
@@ -58,6 +60,8 @@ const ACCENT_STYLES: Record<string, { badgeBg: string; border: string; glow: str
 
 export const Home: React.FC<HomeProps> = ({
   playlists,
+  trashCount = 0,
+  onOpenTrash,
   onSelectPlaylist,
   onCreatePlaylist,
   onOpenImport,
@@ -351,7 +355,28 @@ export const Home: React.FC<HomeProps> = ({
 
       {/* Playlists Grid */}
       <div className="mb-8">
-        <h2 className="text-lg font-bold text-cat-text mb-4">{t('Your Playlists', 'Твои плейлисты')}</h2>
+        <div className="flex items-center justify-between gap-3 mb-4">
+          <h2 className="text-lg font-bold text-cat-text">{t('Your Playlists', 'Твои плейлисты')}</h2>
+          {onOpenTrash && (
+            <button
+              onClick={onOpenTrash}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold transition-all active:scale-95 cursor-pointer border ${
+                trashCount > 0
+                  ? 'bg-cat-surface0/90 hover:bg-cat-surface1 text-cat-text border-cat-peach/40'
+                  : 'bg-cat-surface0/60 hover:bg-cat-surface0 text-cat-subtext0 hover:text-cat-text border-cat-surface1/40'
+              }`}
+              title={t('Deleted playlists (kept for 7 days)', 'Удалённые плейлисты (хранятся 7 дней)')}
+            >
+              <Trash2 className={`w-3.5 h-3.5 ${trashCount > 0 ? 'text-cat-peach' : ''}`} />
+              <span>{t('Trash', 'Корзина')}</span>
+              {trashCount > 0 && (
+                <span className="px-1.5 py-0.5 rounded-full bg-cat-peach/20 text-cat-peach text-[10px] font-bold leading-none">
+                  {trashCount}
+                </span>
+              )}
+            </button>
+          )}
+        </div>
         {playlists.length === 0 ? (
           <div className="bg-cat-mantle p-8 rounded-3xl border border-cat-surface0/60 text-center">
             <Music2 className="w-12 h-12 text-cat-subtext0/40 mx-auto mb-3" />

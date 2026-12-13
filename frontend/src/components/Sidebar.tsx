@@ -1,5 +1,5 @@
 import React from 'react';
-import { Home, Search, Heart, Settings, Plus, Music2 } from 'lucide-react';
+import { Home, Search, Heart, Settings, Plus, Music2, Trash2 } from 'lucide-react';
 import { Playlist } from '../types';
 import { useI18nStore } from '../store/i18nStore';
 
@@ -10,6 +10,8 @@ interface SidebarProps {
   selectedPlaylistId: number | null;
   onSelectPlaylist: (id: number) => void;
   onCreatePlaylist: () => void;
+  trashCount?: number;
+  onOpenTrash?: () => void;
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -19,6 +21,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   selectedPlaylistId,
   onSelectPlaylist,
   onCreatePlaylist,
+  trashCount = 0,
+  onOpenTrash,
 }) => {
   const { t, td } = useI18nStore();
 
@@ -122,6 +126,27 @@ export const Sidebar: React.FC<SidebarProps> = ({
           );
         })}
       </div>
+
+      {/* Playlist Trash Shortcut */}
+      {onOpenTrash && (
+        <div className="pt-3 mt-2 border-t border-cat-surface0/50">
+          <button
+            onClick={onOpenTrash}
+            className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl text-xs font-semibold text-cat-subtext0 hover:text-cat-text hover:bg-cat-surface0/50 transition-all cursor-pointer"
+            title={t('Deleted playlists (kept for 7 days)', 'Удалённые плейлисты (хранятся 7 дней)')}
+          >
+            <span className="flex items-center gap-2.5">
+              <Trash2 className={`w-4 h-4 ${trashCount > 0 ? 'text-cat-peach' : ''}`} />
+              <span>{t('Trash', 'Корзина')}</span>
+            </span>
+            {trashCount > 0 && (
+              <span className="px-1.5 py-0.5 rounded-full bg-cat-peach/20 text-cat-peach text-[10px] font-bold">
+                {trashCount}
+              </span>
+            )}
+          </button>
+        </div>
+      )}
     </aside>
   );
 };

@@ -43,6 +43,19 @@ export interface Playlist {
   version?: string;
 }
 
+export interface TrashedPlaylist {
+  id: number;
+  name: string;
+  description?: string;
+  cover_url?: string;
+  track_count: number;
+  created_at: string;
+  deleted_at: string;
+  expires_at: string;
+  days_left: number;
+  hours_left: number;
+}
+
 export interface DownloadJob {
   id: string;
   playlist_id: number;

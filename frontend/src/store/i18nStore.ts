@@ -45,6 +45,9 @@ const EXACT_DYNAMIC_RU_TO_EN: Record<string, string> = {
   'Пользователь с таким именем или email уже существует': 'A user with this username or email already exists',
   'Неверный текущий пароль': 'Incorrect current password',
   'Плейлист не найден': 'Playlist not found',
+  'Название плейлиста для подтверждения не совпадает': 'Playlist name confirmation does not match',
+  'Плейлист не найден в корзине или срок хранения истёк': 'Playlist not found in Trash or retention period expired',
+  'Плейлист не найден в корзине': 'Playlist not found in Trash',
   'Плейлист дня не найден': 'Daily Mix not found',
   'Аккаунт Spotify не привязан. Подключите его в Настройках.':
     'Spotify account is not connected. Connect it in Settings.',

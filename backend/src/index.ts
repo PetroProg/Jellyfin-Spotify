@@ -62,6 +62,12 @@ import { startNightlyScheduler, getNightlySchedulerStatus, updateNightlySchedule
 import { recordListeningEvent, getListeningReportData, resetListeningStatsVisual } from './listeningStats';
 import { getOrGenerateJwtSecret } from './authSecret';
 import { resolveAndSavePlaylistCover, initPlaylistCoversBackfill } from './playlistCover';
+import {
+  PLAYLIST_TRASH_RETENTION_DAYS,
+  computeTrashExpiry,
+  permanentlyDeletePlaylist,
+  purgeExpiredTrashedPlaylists,
+} from './playlistTrash';
 import { getCachedMp3Offset, invalidateTrackStreamMeta } from './streamOptimizer';
 import {
   parseStreamQuality,
@@ -699,7 +705,7 @@ server.get('/api/user/library/backup', { preHandler: [(server as any).authentica
   const customPlaylists: any[] = db.prepare(`
     SELECT id, name, description, cover_url, spotify_id, is_daily_mix, daily_mix_date
     FROM playlists
-    WHERE user_id = ?
+    WHERE user_id = ? AND deleted_at IS NULL
     ORDER BY id ASC
   `).all(userId);
 
@@ -709,7 +715,7 @@ server.get('/api/user/library/backup', { preHandler: [(server as any).authentica
     FROM playlist_tracks pt
     JOIN tracks t ON pt.track_id = t.id
     JOIN playlists p ON pt.playlist_id = p.id
-    WHERE p.user_id = ?
+    WHERE p.user_id = ? AND p.deleted_at IS NULL
     ORDER BY pt.playlist_id, pt.position ASC
   `).all(userId);
 
@@ -1505,6 +1511,7 @@ server.get('/api/playlists', { preHandler: [(server as any).authenticate] }, asy
     FROM playlists p
     LEFT JOIN playlist_tracks pt ON p.id = pt.playlist_id
     WHERE p.user_id = ? 
+      AND p.deleted_at IS NULL
       AND COALESCE(p.is_daily_mix, 0) = 0
       AND LOWER(p.name) NOT LIKE '%daily mix%'
       AND LOWER(p.name) NOT LIKE '%микс дня%'
@@ -1536,7 +1543,7 @@ server.post('/api/playlists', { preHandler: [(server as any).authenticate] }, as
   }
 
   const cleanDesc = description ? String(description).trim().slice(0, 500) : '';
-  const existing = db.prepare('SELECT id FROM playlists WHERE user_id = ? AND COALESCE(is_daily_mix, 0) = 0 AND LOWER(name) = LOWER(?)').get(req.user.id, cleanName);
+  const existing = db.prepare('SELECT id FROM playlists WHERE user_id = ? AND deleted_at IS NULL AND COALESCE(is_daily_mix, 0) = 0 AND LOWER(name) = LOWER(?)').get(req.user.id, cleanName);
   if (existing) {
     return reply.status(400).send({ error: 'Плейлист с таким названием уже существует' });
   }
@@ -1560,12 +1567,137 @@ server.post('/api/playlists', { preHandler: [(server as any).authenticate] }, as
   return { id: playlistId, name: cleanName, description: cleanDesc, cover_url: coverUrl };
 });
 
+// ----------------- PLAYLIST TRASH (7-DAY RETENTION) -----------------
+server.get('/api/playlists/trash', { preHandler: [(server as any).authenticate] }, async (req: any) => {
+  purgeExpiredTrashedPlaylists(req.user.id);
+
+  const rawTrashed: any[] = db.prepare(`
+    SELECT p.id, p.name, p.description, p.cover_url, p.created_at, p.deleted_at,
+           COUNT(pt.track_id) as track_count
+    FROM playlists p
+    LEFT JOIN playlist_tracks pt ON p.id = pt.playlist_id
+    WHERE p.user_id = ?
+      AND p.deleted_at IS NOT NULL
+      AND COALESCE(p.is_daily_mix, 0) = 0
+    GROUP BY p.id
+    ORDER BY p.deleted_at DESC
+  `).all(req.user.id);
+
+  const playlists = rawTrashed.map((p) => {
+    const expiry = computeTrashExpiry(p.deleted_at);
+    return {
+      ...p,
+      ...expiry,
+    };
+  });
+
+  return { playlists, retentionDays: PLAYLIST_TRASH_RETENTION_DAYS };
+});
+
+server.post('/api/playlists/:id/restore', { preHandler: [(server as any).authenticate] }, async (req: any, reply: any) => {
+  const limitCheck = consumeRateLimit('pl_restore:' + req.user.id, 20, 60000);
+  if (limitCheck.blocked) {
+    return reply.status(429).send({ error: `Слишком много запросов. Подождите ${limitCheck.retryAfterSec || 60} сек.` });
+  }
+
+  const playlistId = Number(req.params.id);
+  if (!playlistId || !Number.isInteger(playlistId) || playlistId <= 0) {
+    return reply.status(400).send({ error: 'Некорректный ID плейлиста' });
+  }
+
+  purgeExpiredTrashedPlaylists(req.user.id);
+
+  const playlist: any = db.prepare(
+    'SELECT * FROM playlists WHERE id = ? AND user_id = ? AND deleted_at IS NOT NULL'
+  ).get(playlistId, req.user.id);
+  if (!playlist) {
+    return reply.status(404).send({ error: 'Плейлист не найден в корзине или срок хранения истёк' });
+  }
+
+  // Resolve any name collision with an existing active playlist
+  let restoredName = String(playlist.name || 'Playlist').trim().slice(0, 100);
+  const hasConflict = (candidate: string) =>
+    Boolean(
+      db.prepare(
+        'SELECT id FROM playlists WHERE user_id = ? AND id != ? AND deleted_at IS NULL AND LOWER(name) = LOWER(?)'
+      ).get(req.user.id, playlistId, candidate)
+    );
+
+  if (hasConflict(restoredName)) {
+    let suffix = 2;
+    const base = restoredName.slice(0, 82);
+    let candidate = `${base} (restored)`;
+    while (hasConflict(candidate) && suffix < 100) {
+      candidate = `${base} (restored ${suffix})`;
+      suffix++;
+    }
+    restoredName = candidate.slice(0, 100);
+  }
+
+  db.prepare('UPDATE playlists SET deleted_at = NULL, name = ? WHERE id = ? AND user_id = ?').run(
+    restoredName,
+    playlistId,
+    req.user.id
+  );
+  invalidateUserRecCache(req.user.id);
+  broadcastToUser(req.user.id, { type: 'PLAYLISTS_UPDATED' });
+
+  const restored = db.prepare('SELECT * FROM playlists WHERE id = ?').get(playlistId);
+  return { success: true, playlist: restored };
+});
+
+server.delete('/api/playlists/:id/permanent', { preHandler: [(server as any).authenticate] }, async (req: any, reply: any) => {
+  const limitCheck = consumeRateLimit('pl_perm_del:' + req.user.id, 30, 60000);
+  if (limitCheck.blocked) {
+    return reply.status(429).send({ error: `Слишком много запросов. Подождите ${limitCheck.retryAfterSec || 60} сек.` });
+  }
+
+  const playlistId = Number(req.params.id);
+  if (!playlistId || !Number.isInteger(playlistId) || playlistId <= 0) {
+    return reply.status(400).send({ error: 'Некорректный ID плейлиста' });
+  }
+
+  const playlist: any = db.prepare(
+    'SELECT id FROM playlists WHERE id = ? AND user_id = ? AND deleted_at IS NOT NULL'
+  ).get(playlistId, req.user.id);
+  if (!playlist) {
+    return reply.status(404).send({ error: 'Плейлист не найден в корзине' });
+  }
+
+  permanentlyDeletePlaylist(playlistId, req.user.id);
+  invalidateUserRecCache(req.user.id);
+  broadcastToUser(req.user.id, { type: 'PLAYLISTS_UPDATED' });
+  return { success: true };
+});
+
+server.delete('/api/playlists/trash', { preHandler: [(server as any).authenticate] }, async (req: any, reply: any) => {
+  const limitCheck = consumeRateLimit('pl_empty_trash:' + req.user.id, 10, 60000);
+  if (limitCheck.blocked) {
+    return reply.status(429).send({ error: `Слишком много запросов. Подождите ${limitCheck.retryAfterSec || 60} сек.` });
+  }
+
+  const trashed: any[] = db.prepare(
+    'SELECT id FROM playlists WHERE user_id = ? AND deleted_at IS NOT NULL'
+  ).all(req.user.id);
+
+  let deletedCount = 0;
+  for (const row of trashed) {
+    if (permanentlyDeletePlaylist(row.id, req.user.id)) {
+      deletedCount++;
+    }
+  }
+
+  invalidateUserRecCache(req.user.id);
+  broadcastToUser(req.user.id, { type: 'PLAYLISTS_UPDATED' });
+  return { success: true, deletedCount };
+});
+
 server.get('/api/playlists/:id', { preHandler: [(server as any).authenticate] }, async (req: any, reply: any) => {
   const playlistId = Number(req.params.id);
   if (!playlistId || !Number.isInteger(playlistId) || playlistId <= 0) {
     return reply.status(400).send({ error: 'Некорректный ID плейлиста' });
   }
-  const playlist: any = db.prepare('SELECT * FROM playlists WHERE id = ? AND user_id = ?').get(playlistId, req.user.id);
+  const playlist: any = db.prepare('SELECT * FROM playlists WHERE id = ? AND user_id = ? AND deleted_at IS NULL').get(playlistId, req.user.id);
   if (!playlist) return reply.status(404).send({ error: 'Плейлист не найден' });
 
   const stats: any = db.prepare(`
@@ -1658,7 +1790,7 @@ server.put('/api/playlists/:id', { preHandler: [(server as any).authenticate] },
   if (!playlistId || !Number.isInteger(playlistId) || playlistId <= 0) {
     return reply.status(400).send({ error: 'Некорректный ID плейлиста' });
   }
-  const playlist: any = db.prepare('SELECT id, name, description, is_daily_mix FROM playlists WHERE id = ? AND user_id = ?').get(playlistId, req.user.id);
+  const playlist: any = db.prepare('SELECT id, name, description, is_daily_mix FROM playlists WHERE id = ? AND user_id = ? AND deleted_at IS NULL').get(playlistId, req.user.id);
   if (!playlist) return reply.status(404).send({ error: 'Плейлист не найден' });
   if (playlist.is_daily_mix) {
     return reply.status(400).send({ error: 'Нельзя переименовывать ежедневный микс' });
@@ -1683,7 +1815,7 @@ server.put('/api/playlists/:id', { preHandler: [(server as any).authenticate] },
     return reply.status(400).send({ error: 'Это название зарезервировано для системных плейлистов' });
   }
 
-  const duplicate = db.prepare('SELECT id FROM playlists WHERE user_id = ? AND id != ? AND LOWER(name) = LOWER(?)').get(req.user.id, playlistId, name);
+  const duplicate = db.prepare('SELECT id FROM playlists WHERE user_id = ? AND id != ? AND deleted_at IS NULL AND LOWER(name) = LOWER(?)').get(req.user.id, playlistId, name);
   if (duplicate) {
     return reply.status(400).send({ error: 'Плейлист с таким названием уже существует' });
   }
@@ -1722,7 +1854,7 @@ server.put('/api/playlists/:id/cover', { preHandler: [(server as any).authentica
   if (!playlistId || !Number.isInteger(playlistId) || playlistId <= 0) {
     return reply.status(400).send({ error: 'Некорректный ID плейлиста' });
   }
-  const playlist = db.prepare('SELECT id FROM playlists WHERE id = ? AND user_id = ?').get(playlistId, req.user.id);
+  const playlist = db.prepare('SELECT id FROM playlists WHERE id = ? AND user_id = ? AND deleted_at IS NULL').get(playlistId, req.user.id);
   if (!playlist) return reply.status(404).send({ error: 'Плейлист не найден' });
 
   const body = req.body || {};
@@ -1827,26 +1959,51 @@ server.delete('/api/playlists/:id', { preHandler: [(server as any).authenticate]
   if (!playlistId || !Number.isInteger(playlistId) || playlistId <= 0) {
     return reply.status(400).send({ error: 'Некорректный ID плейлиста' });
   }
-  const playlist: any = db.prepare('SELECT id, cover_url FROM playlists WHERE id = ? AND user_id = ?').get(playlistId, req.user.id);
+  const playlist: any = db.prepare(
+    'SELECT id, name, cover_url, is_daily_mix FROM playlists WHERE id = ? AND user_id = ? AND deleted_at IS NULL'
+  ).get(playlistId, req.user.id);
   if (!playlist) {
     return reply.status(404).send({ error: 'Плейлист не найден или нет доступа' });
   }
 
+  if (playlist.is_daily_mix) {
+    permanentlyDeletePlaylist(playlistId, req.user.id);
+    invalidateUserRecCache(req.user.id);
+    return { success: true, trashed: false };
+  }
+
+  // Verify playlist name confirmation to prevent accidental deletion
+  const body = (req.body && typeof req.body === 'object') ? req.body : {};
+  const confirmName = typeof body.confirmName === 'string' ? body.confirmName.trim() : '';
+  const expectedName = String(playlist.name || '').trim();
+  if (!confirmName || confirmName.toLowerCase() !== expectedName.toLowerCase()) {
+    return reply.status(400).send({ error: 'Название плейлиста для подтверждения не совпадает' });
+  }
+
   cancelPlaylistDownloads([playlistId]);
 
+  const deletedAt = new Date().toISOString();
   db.transaction(() => {
-    db.prepare('DELETE FROM playlist_tracks WHERE playlist_id = ?').run(playlistId);
-    db.prepare('DELETE FROM download_jobs WHERE playlist_id = ?').run(playlistId);
-    db.prepare('DELETE FROM playlists WHERE id = ? AND user_id = ?').run(playlistId, req.user.id);
+    db.prepare(
+      `UPDATE download_jobs SET status = 'failed', error = 'Плейлист перемещён в корзину' WHERE playlist_id = ? AND status IN ('pending', 'downloading')`
+    ).run(playlistId);
+    db.prepare('UPDATE playlists SET deleted_at = ? WHERE id = ? AND user_id = ?').run(
+      deletedAt,
+      playlistId,
+      req.user.id
+    );
   })();
 
-  const coversDir = path.join(process.cwd(), 'data', 'covers');
-  const filePath = path.join(coversDir, `playlist_${playlistId}.jpg`);
-  if (fs.existsSync(filePath)) {
-    try { fs.unlinkSync(filePath); } catch (_) {}
-  }
   invalidateUserRecCache(req.user.id);
-  return { success: true };
+  broadcastToUser(req.user.id, { type: 'PLAYLISTS_UPDATED' });
+  const expiry = computeTrashExpiry(deletedAt);
+  return {
+    success: true,
+    trashed: true,
+    deleted_at: deletedAt,
+    ...expiry,
+    retentionDays: PLAYLIST_TRASH_RETENTION_DAYS,
+  };
 });
 
 server.delete('/api/playlists/:id/tracks/:trackId', { preHandler: [(server as any).authenticate] }, async (req: any, reply: any) => {
@@ -1856,7 +2013,7 @@ server.delete('/api/playlists/:id/tracks/:trackId', { preHandler: [(server as an
     return reply.status(400).send({ error: 'Некорректные идентификаторы плейлиста или трека' });
   }
 
-  const playlist: any = db.prepare('SELECT id, daily_mix_tracks_json FROM playlists WHERE id = ? AND user_id = ?').get(playlistId, req.user.id);
+  const playlist: any = db.prepare('SELECT id, daily_mix_tracks_json FROM playlists WHERE id = ? AND user_id = ? AND deleted_at IS NULL').get(playlistId, req.user.id);
   if (!playlist) {
     return reply.status(404).send({ error: 'Плейлист не найден или нет доступа' });
   }
@@ -1898,7 +2055,7 @@ server.post('/api/playlists/:id/tracks', { preHandler: [(server as any).authenti
   const trackId = Number(body.trackId);
   if (!trackId || !Number.isInteger(trackId) || trackId <= 0) return reply.status(400).send({ error: 'trackId обязателен и должен быть целым числом' });
 
-  const playlist: any = db.prepare('SELECT id, is_daily_mix, name FROM playlists WHERE id = ? AND user_id = ?').get(playlistId, req.user.id);
+  const playlist: any = db.prepare('SELECT id, is_daily_mix, name FROM playlists WHERE id = ? AND user_id = ? AND deleted_at IS NULL').get(playlistId, req.user.id);
   if (!playlist) return reply.status(404).send({ error: 'Плейлист не найден' });
   if (playlist.is_daily_mix || playlist.name?.toLowerCase().startsWith('daily mix')) {
     return reply.status(400).send({ error: 'Нельзя добавлять треки в ежедневный микс' });
@@ -1950,6 +2107,7 @@ server.get('/api/tracks/:id/playlists', { preHandler: [(server as any).authentic
     FROM playlists p
     LEFT JOIN playlist_tracks pt_all ON p.id = pt_all.playlist_id
     WHERE p.user_id = ?
+      AND p.deleted_at IS NULL
       AND COALESCE(p.is_daily_mix, 0) = 0
       AND LOWER(p.name) NOT LIKE '%daily mix%'
       AND LOWER(p.name) NOT LIKE '%микс дня%'
@@ -2017,7 +2175,7 @@ server.post('/api/spotify/import', { preHandler: [(server as any).authenticate] 
     if (cleanSpotifyId) {
       existingPlaylist = db.prepare(`
         SELECT * FROM playlists 
-        WHERE user_id = ? AND spotify_id LIKE ? AND COALESCE(is_daily_mix, 0) = 0
+        WHERE user_id = ? AND spotify_id LIKE ? AND deleted_at IS NULL AND COALESCE(is_daily_mix, 0) = 0
         ORDER BY id ASC LIMIT 1
       `).get(req.user.id, `%${cleanSpotifyId}%`);
     }
@@ -2025,7 +2183,7 @@ server.post('/api/spotify/import', { preHandler: [(server as any).authenticate] 
     if (!existingPlaylist && safeName) {
       existingPlaylist = db.prepare(`
         SELECT * FROM playlists 
-        WHERE user_id = ? AND LOWER(name) = LOWER(?) AND COALESCE(is_daily_mix, 0) = 0
+        WHERE user_id = ? AND LOWER(name) = LOWER(?) AND deleted_at IS NULL AND COALESCE(is_daily_mix, 0) = 0
         ORDER BY id ASC LIMIT 1
       `).get(req.user.id, safeName);
     }
@@ -2153,7 +2311,7 @@ server.post('/api/playlists/:id/resume', { preHandler: [(server as any).authenti
     return reply.status(429).send({ error: `Слишком много запросов на возобновление скачивания. Подождите ${limitCheck.retryAfterSec || 60} сек.` });
   }
 
-  const playlist = db.prepare('SELECT id FROM playlists WHERE id = ? AND user_id = ?').get(playlistId, req.user.id);
+  const playlist = db.prepare('SELECT id FROM playlists WHERE id = ? AND user_id = ? AND deleted_at IS NULL').get(playlistId, req.user.id);
   if (!playlist) {
     return reply.status(404).send({ error: 'Плейлист не найден или нет доступа' });
   }
@@ -2449,7 +2607,7 @@ server.post('/api/spotify/import-user-playlists', { preHandler: [(server as any)
     }
 
     const playlistsToQueue: { id: number; name: string }[] = [];
-    const findPlStmt = db.prepare('SELECT id FROM playlists WHERE user_id = ? AND spotify_id = ?');
+    const findPlStmt = db.prepare('SELECT id FROM playlists WHERE user_id = ? AND spotify_id = ? AND deleted_at IS NULL');
     const insertPlStmt = db.prepare(`
       INSERT INTO playlists (user_id, name, description, cover_url, spotify_id)
       VALUES (?, ?, ?, ?, ?)
@@ -2562,7 +2720,7 @@ server.post('/api/spotify/import-list', { preHandler: [(server as any).authentic
     }
 
     if (targetPlaylistId) {
-      const pl: any = db.prepare('SELECT id, name, cover_url, is_daily_mix FROM playlists WHERE id = ? AND user_id = ?').get(targetPlaylistId, req.user.id);
+      const pl: any = db.prepare('SELECT id, name, cover_url, is_daily_mix FROM playlists WHERE id = ? AND user_id = ? AND deleted_at IS NULL').get(targetPlaylistId, req.user.id);
       if (pl) {
         if (pl.is_daily_mix) {
           return reply.status(400).send({ error: 'Нельзя добавлять треки в ежедневный микс' });
@@ -2577,7 +2735,7 @@ server.post('/api/spotify/import-list', { preHandler: [(server as any).authentic
     }
 
     if (!targetPlaylistId) {
-      const existing: any = db.prepare('SELECT id, cover_url FROM playlists WHERE user_id = ? AND COALESCE(is_daily_mix, 0) = 0 AND LOWER(name) = LOWER(?)').get(req.user.id, finalPlaylistName);
+      const existing: any = db.prepare('SELECT id, cover_url FROM playlists WHERE user_id = ? AND deleted_at IS NULL AND COALESCE(is_daily_mix, 0) = 0 AND LOWER(name) = LOWER(?)').get(req.user.id, finalPlaylistName);
       if (existing) {
         targetPlaylistId = existing.id;
         if (!existing.cover_url && tracks[0]?.cover_url) {
@@ -3431,6 +3589,8 @@ server.listen({ port: PORT, host: '0.0.0.0' }, async (err, address) => {
     process.exit(1);
   }
   console.log(`[Jellyfin-Spotify] Server running at ${address}`);
+  // Purge any trashed playlists older than 7 days
+  try { purgeExpiredTrashedPlaylists(); } catch (_) {}
   // Automatically resume any downloads that were interrupted
   await resumePendingDownloads();
   // Start automated nightly mix background generator & pre-downloader

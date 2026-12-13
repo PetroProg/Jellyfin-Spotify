@@ -377,6 +377,11 @@ export const useSyncStore = create<SyncState>((set, get) => {
                 break;
               }
 
+              case 'PLAYLISTS_UPDATED': {
+                window.dispatchEvent(new CustomEvent('jellyfy:playlists_updated'));
+                break;
+              }
+
               case 'STOP_LOCAL_PLAYBACK': {
                 set({ isLocalActive: false });
                 usePlayerStore.getState().stopLocalPlayback();

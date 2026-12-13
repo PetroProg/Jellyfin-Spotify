@@ -856,7 +856,7 @@ async function runWorkerLoop() {
         if (!linkedNewTrack && item.playlistId) {
           const reserves = jobReserveTracks.get(item.jobId);
           if (reserves && reserves.length > 0) {
-            const plExists = db.prepare('SELECT 1 FROM playlists WHERE id = ?').get(item.playlistId);
+            const plExists = db.prepare('SELECT 1 FROM playlists WHERE id = ? AND deleted_at IS NULL').get(item.playlistId);
             if (plExists) {
               while (reserves.length > 0) {
                 const nextReserve = reserves.shift()!;
@@ -1776,7 +1776,7 @@ async function downloadSingleTrack(item: QueueItem): Promise<boolean> {
         linked = true;
       }
     } else {
-      const plExists = db.prepare('SELECT 1 FROM playlists WHERE id = ?').get(playlistId);
+      const plExists = db.prepare('SELECT 1 FROM playlists WHERE id = ? AND deleted_at IS NULL').get(playlistId);
       if (plExists) {
         const ins = db.prepare(`
           INSERT OR IGNORE INTO playlist_tracks (playlist_id, track_id, position)
@@ -1828,7 +1828,7 @@ async function downloadSingleTrack(item: QueueItem): Promise<boolean> {
           linked = true;
         }
       } else {
-        const plExists = db.prepare('SELECT 1 FROM playlists WHERE id = ?').get(playlistId);
+        const plExists = db.prepare('SELECT 1 FROM playlists WHERE id = ? AND deleted_at IS NULL').get(playlistId);
         if (plExists) {
           const ins = db.prepare(`
             INSERT OR IGNORE INTO playlist_tracks (playlist_id, track_id, position)
@@ -1974,7 +1974,7 @@ async function downloadSingleTrack(item: QueueItem): Promise<boolean> {
           linked = true;
         }
       } else {
-        const plExists = db.prepare('SELECT 1 FROM playlists WHERE id = ?').get(playlistId);
+        const plExists = db.prepare('SELECT 1 FROM playlists WHERE id = ? AND deleted_at IS NULL').get(playlistId);
         if (plExists) {
           const ins = db.prepare(`
             INSERT OR IGNORE INTO playlist_tracks (playlist_id, track_id, position)
@@ -2064,9 +2064,9 @@ export async function downloadSingleSpotifyTrackDirect(
       if (playlistId) {
         let canAttach = false;
         if (userId) {
-          canAttach = Boolean(db.prepare('SELECT 1 FROM playlists WHERE id = ? AND user_id = ? AND COALESCE(is_daily_mix, 0) = 0').get(playlistId, userId));
+          canAttach = Boolean(db.prepare('SELECT 1 FROM playlists WHERE id = ? AND user_id = ? AND COALESCE(is_daily_mix, 0) = 0 AND deleted_at IS NULL').get(playlistId, userId));
         } else {
-          canAttach = Boolean(db.prepare('SELECT 1 FROM playlists WHERE id = ?').get(playlistId));
+          canAttach = Boolean(db.prepare('SELECT 1 FROM playlists WHERE id = ? AND deleted_at IS NULL').get(playlistId));
         }
         if (canAttach) {
           const inPl: any = db.prepare('SELECT 1 FROM playlist_tracks WHERE playlist_id = ? AND track_id = ?').get(playlistId, pendingRow.id);
@@ -2113,10 +2113,10 @@ export async function downloadSingleSpotifyTrackDirect(
       }
       if (playlistId) {
         if (userId) {
-          const ownsPlaylist = db.prepare('SELECT 1 FROM playlists WHERE id = ? AND user_id = ? AND COALESCE(is_daily_mix, 0) = 0').get(playlistId, userId);
+          const ownsPlaylist = db.prepare('SELECT 1 FROM playlists WHERE id = ? AND user_id = ? AND COALESCE(is_daily_mix, 0) = 0 AND deleted_at IS NULL').get(playlistId, userId);
           if (!ownsPlaylist) return { ...result, track: sanitizeTrackRecord(result.track) };
         } else {
-          const plExists = db.prepare('SELECT 1 FROM playlists WHERE id = ?').get(playlistId);
+          const plExists = db.prepare('SELECT 1 FROM playlists WHERE id = ? AND deleted_at IS NULL').get(playlistId);
           if (!plExists) return { ...result, track: sanitizeTrackRecord(result.track) };
         }
         const inPl: any = db.prepare('SELECT 1 FROM playlist_tracks WHERE playlist_id = ? AND track_id = ?').get(playlistId, result.track.id);
@@ -2161,10 +2161,10 @@ async function downloadSingleSpotifyTrackDirectInternal(
       }
       if (!playlistId) return;
       if (userId) {
-        const ownsPlaylist = db.prepare('SELECT 1 FROM playlists WHERE id = ? AND user_id = ? AND COALESCE(is_daily_mix, 0) = 0').get(playlistId, userId);
+        const ownsPlaylist = db.prepare('SELECT 1 FROM playlists WHERE id = ? AND user_id = ? AND COALESCE(is_daily_mix, 0) = 0 AND deleted_at IS NULL').get(playlistId, userId);
         if (!ownsPlaylist) return;
       } else {
-        const plExists = db.prepare('SELECT 1 FROM playlists WHERE id = ?').get(playlistId);
+        const plExists = db.prepare('SELECT 1 FROM playlists WHERE id = ? AND deleted_at IS NULL').get(playlistId);
         if (!plExists) return;
       }
       const inPl: any = db.prepare('SELECT 1 FROM playlist_tracks WHERE playlist_id = ? AND track_id = ?').get(playlistId, trackRecord.id);

@@ -1118,7 +1118,7 @@ async function generateDailyMixesInternal(userId: number, today: string): Promis
       p.name as source_playlist_name
     FROM tracks t
     LEFT JOIN playlist_tracks pt ON pt.track_id = t.id
-    LEFT JOIN playlists p ON p.id = pt.playlist_id AND COALESCE(p.is_daily_mix, 0) = 0
+    LEFT JOIN playlists p ON p.id = pt.playlist_id AND COALESCE(p.is_daily_mix, 0) = 0 AND p.deleted_at IS NULL
     LEFT JOIN liked_tracks lt ON lt.track_id = t.id AND lt.user_id = ?
     WHERE p.user_id = ? OR lt.user_id = ?
   `).all(userId, userId, userId);
@@ -1969,7 +1969,7 @@ export function saveDailyMixAsPlaylist(userId: number, mixPlaylistId: number): {
   const newName = `${baseName} (${dateLabel})`;
 
   // If user already saved this daily mix today, return existing without creating duplicates
-  const existing: any = db.prepare('SELECT id, name FROM playlists WHERE user_id = ? AND name = ?').get(userId, newName);
+  const existing: any = db.prepare('SELECT id, name FROM playlists WHERE user_id = ? AND name = ? AND deleted_at IS NULL').get(userId, newName);
   if (existing) {
     return { id: existing.id, name: existing.name };
   }

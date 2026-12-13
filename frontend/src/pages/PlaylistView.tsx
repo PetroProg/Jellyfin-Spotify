@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { ArrowUpDown, ArrowLeft, Loader2, RefreshCw } from 'lucide-react';
+import { ArrowUpDown, Loader2, RefreshCw, Search, X } from 'lucide-react';
 import { Playlist, Track } from '../types';
 import { apiRequest } from '../api/client';
 import { PlaylistHeader } from '../components/PlaylistHeader';
@@ -34,6 +34,9 @@ export const PlaylistView: React.FC<PlaylistViewProps> = ({ playlistId, onBack, 
   const [sortAsc, setSortAsc] = useState(true);
   const [menuState, setMenuState] = useState<{ track: Track; pos: { x: number; y: number } } | null>(null);
   const [addToPlaylistTrack, setAddToPlaylistTrack] = useState<Track | null>(null);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const searchInputRef = useRef<HTMLInputElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const activePlaylistIdRef = useRef<number>(Number(playlistId));
   const requestSeqRef = useRef<number>(0);
@@ -157,6 +160,8 @@ export const PlaylistView: React.FC<PlaylistViewProps> = ({ playlistId, onBack, 
     activePlaylistIdRef.current = targetId;
     setActiveJob(null);
     setMenuState(null);
+    setSearchOpen(false);
+    setSearchQuery('');
 
     const cached = getOfflinePlaylistData(targetId);
     if (cached?.playlist) {
@@ -200,6 +205,27 @@ export const PlaylistView: React.FC<PlaylistViewProps> = ({ playlistId, onBack, 
 
     return sortAsc ? comp : -comp;
   });
+
+  const normalizedSearch = searchQuery.trim().toLowerCase();
+  const searchTokens = normalizedSearch ? normalizedSearch.split(/\s+/).filter(Boolean) : [];
+  const visibleTracks = searchTokens.length === 0
+    ? sortedTracks
+    : sortedTracks.filter((tr) => {
+        const haystack = `${tr.title || ''} ${tr.artist || ''} ${tr.album || ''}`.toLowerCase();
+        return searchTokens.every((tok) => haystack.includes(tok));
+      });
+
+  const handleToggleSearch = () => {
+    setSearchOpen((prev) => {
+      const next = !prev;
+      if (!next) {
+        setSearchQuery('');
+      } else {
+        requestAnimationFrame(() => searchInputRef.current?.focus());
+      }
+      return next;
+    });
+  };
 
   useEffect(() => {
     const handleBlacklisted = (e: any) => {
@@ -307,27 +333,20 @@ export const PlaylistView: React.FC<PlaylistViewProps> = ({ playlistId, onBack, 
       ref={containerRef}
       className="flex-1 w-full max-w-full overflow-y-auto overflow-x-hidden px-4 md:px-8 py-4 pb-28 md:pb-24 select-none custom-scrollbar"
     >
-      {onBack && (
-        <button
-          onClick={onBack}
-          className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-xl bg-cat-surface0/80 hover:bg-cat-surface1 border border-cat-surface1/50 text-sm font-semibold text-cat-subtext0 hover:text-cat-text transition-all duration-200 mb-4 cursor-pointer active:scale-95 group shadow-sm w-fit"
-          title={t('Go back', 'Вернуться назад')}
-        >
-          <ArrowLeft className="w-4 h-4 text-cat-mauve transition-transform group-hover:-translate-x-1" />
-          <span>{t('Back', 'Назад')}</span>
-        </button>
-      )}
-
       <PlaylistHeader
         playlist={playlist}
         tracks={sortedTracks}
         activeJob={activeJob}
-        onPlayAll={() => sortedTracks.length > 0 && playTrack(sortedTracks[0], sortedTracks, 0, Number(playlistId))}
+        onBack={onBack}
+        onPlayAll={() => visibleTracks.length > 0 && playTrack(visibleTracks[0], visibleTracks, 0, Number(playlistId))}
         onShuffleAll={() => {
-          if (sortedTracks.length > 0) {
-            shufflePlay(sortedTracks, Number(playlistId));
+          if (visibleTracks.length > 0) {
+            shufflePlay(visibleTracks, Number(playlistId));
           }
         }}
+        searchOpen={searchOpen}
+        hasSearchQuery={normalizedSearch.length > 0}
+        onToggleSearch={handleToggleSearch}
         onCoverChange={(newUrl) => setPlaylist(prev => prev ? { ...prev, cover_url: newUrl } : null)}
         onRename={(newName, newDesc) => {
           setPlaylist(prev => prev ? { ...prev, name: newName, description: newDesc !== undefined ? newDesc : prev.description } : null);
@@ -335,6 +354,49 @@ export const PlaylistView: React.FC<PlaylistViewProps> = ({ playlistId, onBack, 
         }}
         onDelete={onDeleted || onBack}
       />
+
+      {/* In-Playlist Search Bar */}
+      {searchOpen && (
+        <div className="mb-4 relative flex items-center">
+          <Search className="w-4 h-4 text-cat-subtext0 absolute left-3.5 pointer-events-none" />
+          <input
+            ref={searchInputRef}
+            type="text"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') {
+                setSearchQuery('');
+                setSearchOpen(false);
+              }
+            }}
+            placeholder={t('Search in this playlist...', 'Поиск в этом плейлисте...')}
+            className="w-full bg-cat-surface0/80 border border-cat-surface1/50 focus:border-cat-mauve rounded-2xl pl-10 pr-24 py-2.5 text-sm text-cat-text placeholder:text-cat-subtext0/70 focus:outline-none transition-colors"
+          />
+          <div className="absolute right-2.5 flex items-center gap-1.5">
+            {normalizedSearch.length > 0 && (
+              <span className="text-[11px] font-semibold text-cat-subtext0 bg-cat-mantle px-2 py-0.5 rounded-lg">
+                {visibleTracks.length}/{sortedTracks.length}
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                if (searchQuery) {
+                  setSearchQuery('');
+                  searchInputRef.current?.focus();
+                } else {
+                  setSearchOpen(false);
+                }
+              }}
+              className="p-1 rounded-lg text-cat-subtext0 hover:text-cat-text hover:bg-cat-surface1 transition cursor-pointer"
+              title={searchQuery ? t('Clear search', 'Очистить поиск') : t('Close search', 'Закрыть поиск')}
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Live Download Banner */}
       {activeJob && (activeJob.status === 'downloading' || tracks.length < (activeJob.total_tracks || 0)) && (
@@ -450,9 +512,24 @@ export const PlaylistView: React.FC<PlaylistViewProps> = ({ playlistId, onBack, 
 
       {/* Tracks List */}
       <div className="space-y-0.5">
-        {sortedTracks.length === 0 ? (
+        {visibleTracks.length === 0 ? (
           <div className="py-12 text-center text-cat-subtext0 text-sm">
-            {activeJob && activeJob.status === 'downloading' ? (
+            {normalizedSearch.length > 0 ? (
+              <div className="flex flex-col items-center justify-center gap-2.5">
+                <p>
+                  {t(
+                    `No tracks matching "${searchQuery.trim()}"`,
+                    `Ничего не найдено по запросу «${searchQuery.trim()}»`
+                  )}
+                </p>
+                <button
+                  onClick={() => setSearchQuery('')}
+                  className="px-4 py-1.5 rounded-xl bg-cat-surface0 hover:bg-cat-surface1 text-xs font-semibold text-cat-text transition cursor-pointer"
+                >
+                  {t('Clear search', 'Сбросить поиск')}
+                </button>
+              </div>
+            ) : activeJob && activeJob.status === 'downloading' ? (
               <div className="flex flex-col items-center justify-center gap-3">
                 <Loader2 className="w-6 h-6 animate-spin text-cat-mauve" />
                 <p className="font-semibold text-cat-text">
@@ -470,16 +547,23 @@ export const PlaylistView: React.FC<PlaylistViewProps> = ({ playlistId, onBack, 
             )}
           </div>
         ) : (
-          sortedTracks.map((track, i) => (
-            <TrackRow
-              key={`${track.id}-${i}`}
-              track={track}
-              index={i}
-              playlistName={playlist.name}
-              onPlay={() => playTrack(track, sortedTracks, i, Number(playlistId))}
-              onOpenMenu={(e, t) => setMenuState({ track: t, pos: { x: e.clientX, y: e.clientY } })}
-            />
-          ))
+          visibleTracks.map((track, i) => {
+            const fullIdx = normalizedSearch.length > 0
+              ? sortedTracks.findIndex((st) => st.id === track.id)
+              : i;
+            return (
+              <TrackRow
+                key={`${track.id}-${i}`}
+                track={track}
+                index={fullIdx >= 0 ? fullIdx : i}
+                playlistName={playlist.name}
+                onPlay={() =>
+                  playTrack(track, sortedTracks, fullIdx >= 0 ? fullIdx : i, Number(playlistId))
+                }
+                onOpenMenu={(e, t) => setMenuState({ track: t, pos: { x: e.clientX, y: e.clientY } })}
+              />
+            );
+          })
         )}
       </div>
 

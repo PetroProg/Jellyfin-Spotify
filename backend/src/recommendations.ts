@@ -333,7 +333,7 @@ async function buildRecommendationPool(
   // 1. Load full playlist tracks when playlistId > 0 (with strict user ownership check)
   if (playlistId && playlistId > 0) {
     const playlist: any = db.prepare(
-      'SELECT id, name, is_daily_mix FROM playlists WHERE id = ? AND user_id = ?'
+      'SELECT id, name, is_daily_mix FROM playlists WHERE id = ? AND user_id = ? AND deleted_at IS NULL'
     ).get(playlistId, userId);
 
     if (playlist) {
@@ -536,7 +536,7 @@ async function buildRecommendationPool(
       const userPlaylists = db.prepare(`
         SELECT id, name, is_daily_mix
         FROM playlists
-        WHERE user_id = ? AND id != ?
+        WHERE user_id = ? AND id != ? AND deleted_at IS NULL
       `).all(userId, playlistId && playlistId > 0 ? playlistId : -999999) as any[];
 
       const minOverlap = seedPrimaryKeys.length <= 2 ? 1 : 2;
