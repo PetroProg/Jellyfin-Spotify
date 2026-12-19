@@ -561,6 +561,7 @@ export const PlaylistView: React.FC<PlaylistViewProps> = ({ playlistId, onBack, 
                   playTrack(track, sortedTracks, fullIdx >= 0 ? fullIdx : i, Number(playlistId))
                 }
                 onOpenMenu={(e, t) => setMenuState({ track: t, pos: { x: e.clientX, y: e.clientY } })}
+                onOpenPlaylists={(t) => setAddToPlaylistTrack(t)}
               />
             );
           })
@@ -574,7 +575,6 @@ export const PlaylistView: React.FC<PlaylistViewProps> = ({ playlistId, onBack, 
           position={menuState.pos}
           onClose={() => setMenuState(null)}
           onAddToQueue={(t) => addToQueue(t)}
-          onAddToPlaylist={(t) => setAddToPlaylistTrack(t)}
           onRemoveFromPlaylist={handleRemoveTrack}
           onBlacklist={handleBlacklist}
         />

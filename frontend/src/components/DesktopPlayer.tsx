@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { 
   Play, Pause, SkipBack, SkipForward, Shuffle, Repeat, Repeat1, 
-  Volume2, VolumeX, Heart, Music2, Sparkles, ListMusic, FolderPlus,
+  Volume2, VolumeX, Heart, Music2, Sparkles, ListMusic,
   Ban, Radio, Loader2
 } from 'lucide-react';
 import { usePlayerStore } from '../store/playerStore';
@@ -39,7 +39,6 @@ export const DesktopPlayer: React.FC<DesktopPlayerProps> = ({ onToggleQueue }) =
     repeat,
     toggleRepeat,
     likedTrackIds,
-    toggleLikeTrack,
     loadLikes,
     blacklistTrack,
     isQueueOpen,
@@ -64,15 +63,6 @@ export const DesktopPlayer: React.FC<DesktopPlayerProps> = ({ onToggleQueue }) =
       setVolume(0);
     } else {
       setVolume(prevVolume || 0.8);
-    }
-  };
-
-  const handleToggleLike = async () => {
-    if (!currentTrack) return;
-    try {
-      await toggleLikeTrack(currentTrack.id, currentTrack, !isLiked);
-    } catch (e) {
-      console.warn(e);
     }
   };
 
@@ -133,14 +123,7 @@ export const DesktopPlayer: React.FC<DesktopPlayerProps> = ({ onToggleQueue }) =
         <div className="flex items-center gap-0.5 shrink-0">
           <button
             onClick={() => setIsAddToPlaylistOpen(true)}
-            title={t('Add to Playlist', 'Добавить в плейлист')}
-            className="p-1.5 rounded-full text-cat-subtext0 hover:text-cat-text transition-transform active:scale-125 cursor-pointer"
-          >
-            <FolderPlus className="w-5 h-5" />
-          </button>
-          <button
-            onClick={handleToggleLike}
-            title={isLiked ? t('Remove from Liked', 'Удалить из любимых') : t('Save to Liked Songs', 'В любимые треки')}
+            title={t('Liked Songs & Playlists', 'Любимые и плейлисты')}
             className={`p-1.5 rounded-full transition-transform active:scale-125 cursor-pointer ${
               isLiked ? 'text-cat-red' : 'text-cat-subtext0 hover:text-cat-text'
             }`}

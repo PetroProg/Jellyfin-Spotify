@@ -13,7 +13,6 @@ import {
   MoreHorizontal,
   Sparkles,
   Library,
-  ListPlus,
   Link2,
   ClipboardList,
   Heart
@@ -28,7 +27,7 @@ import { usePlayerStore } from '../store/playerStore';
 import { useOfflineStore } from '../store/offlineStore';
 import { toast } from '../store/toastStore';
 import { useI18nStore } from '../store/i18nStore';
-import { shouldTrackBeCachedOffline, addTrackToOfflinePlaylist } from '../utils/offline';
+import { shouldTrackBeCachedOffline } from '../utils/offline';
 
 interface SearchImportProps {
   onOpenPlaylist: (id: number) => void;
@@ -55,7 +54,6 @@ export const SearchImport: React.FC<SearchImportProps> = ({ onOpenPlaylist, onBa
   const [spotifyResults, setSpotifyResults] = useState<SpotifySearchResult[]>([]);
   const [searching, setSearching] = useState(false);
   const [downloadingTrackId, setDownloadingTrackId] = useState<string | null>(null);
-  const [likingTrackId, setLikingTrackId] = useState<string | null>(null);
   const [instantPlayingId, setInstantPlayingId] = useState<string | null>(null);
   const [pendingPlaySpotifyId, setPendingPlaySpotifyId] = useState<string | null>(null);
 
@@ -64,7 +62,7 @@ export const SearchImport: React.FC<SearchImportProps> = ({ onOpenPlaylist, onBa
   const [addToPlaylistTrack, setAddToPlaylistTrack] = useState<Track | null>(null);
   const [addToPlaylistSpotify, setAddToPlaylistSpotify] = useState<SpotifySearchResult | null>(null);
 
-  const { playTrack, addToQueue, likedTrackIds, toggleLikeTrack, currentTrack } = usePlayerStore();
+  const { playTrack, addToQueue, likedTrackIds, currentTrack } = usePlayerStore();
 
   const loadPlaylists = async () => {
     try {
@@ -387,75 +385,6 @@ export const SearchImport: React.FC<SearchImportProps> = ({ onOpenPlaylist, onBa
     }
   };
 
-  const handleLikeSpotifyTrack = async (st: SpotifySearchResult) => {
-    if (likingTrackId === st.id) return;
-    setLikingTrackId(st.id);
-
-    try {
-      const res = await apiRequest<{ success: boolean; track: Track; liked?: boolean }>('/tracks/download-single', {
-        method: 'POST',
-        body: JSON.stringify({
-          track: st,
-          isLikedOnly: true,
-        }),
-        timeoutMs: 300000,
-      });
-
-      if (res.success && res.track) {
-        setSpotifyResults((prev) =>
-          prev.map((item) =>
-            item.id === st.id
-              ? {
-                  ...item,
-                  is_downloaded: true,
-                  local_track_id: res.track.id,
-                  local_track: res.track
-                }
-              : item
-          )
-        );
-
-        setLocalResults((prev) => [
-          res.track,
-          ...prev.filter(
-            (t) =>
-              t.id !== res.track.id &&
-              !(t.title.toLowerCase() === res.track.title.toLowerCase() && t.artist.toLowerCase() === res.track.artist.toLowerCase())
-          )
-        ]);
-
-        const currentLiked = usePlayerStore.getState().likedTrackIds;
-        if (!currentLiked.includes(res.track.id)) {
-          const nextLiked = [...currentLiked, res.track.id];
-          usePlayerStore.setState({ likedTrackIds: nextLiked });
-          try {
-            localStorage.setItem('jellyfy_cached_liked_ids', JSON.stringify(nextLiked));
-          } catch (_) {}
-        }
-
-        const shouldCache = shouldTrackBeCachedOffline(res.track.id, -1, [...currentLiked, res.track.id]);
-        if (shouldCache) {
-          await useOfflineStore.getState().cacheTrack(res.track);
-          addTrackToOfflinePlaylist(-1, res.track);
-          toast.success(
-            t(
-              `"${res.track.title}" added to Liked Songs and saved offline`,
-              `«${res.track.title}» добавлен в любимые треки и сохранен оффлайн`
-            )
-          );
-        } else {
-          toast.success(
-            t(`"${res.track.title}" added to Liked Songs`, `«${res.track.title}» добавлен в любимые треки`)
-          );
-        }
-      }
-    } catch (err: any) {
-      toast.error(err.message || t('Failed to download track', 'Ошибка скачивания трека'));
-    } finally {
-      setLikingTrackId(null);
-    }
-  };
-
   const handleSpotifyTrackDownloaded = (st: SpotifySearchResult, newTrack: Track) => {
     setSpotifyResults((prev) =>
       prev.map((item) =>
@@ -587,6 +516,7 @@ export const SearchImport: React.FC<SearchImportProps> = ({ onOpenPlaylist, onBa
                         index={i}
                         onPlay={() => playTrack(track, localResults, i)}
                         onOpenMenu={(e, t) => setMenuState({ track: t, pos: { x: e.clientX, y: e.clientY } })}
+                        onOpenPlaylists={(t) => setAddToPlaylistTrack(t)}
                       />
                     ))}
                   </div>
@@ -689,16 +619,9 @@ export const SearchImport: React.FC<SearchImportProps> = ({ onOpenPlaylist, onBa
                                 <button
                                   onClick={(e) => {
                                     e.stopPropagation();
-                                    if (st.local_track) {
-                                      const isStLiked = likedTrackIds.includes(st.local_track.id);
-                                      toggleLikeTrack(st.local_track.id, st.local_track, !isStLiked);
-                                    }
+                                    setAddToPlaylistTrack(st.local_track || null);
                                   }}
-                                  title={
-                                    st.local_track && likedTrackIds.includes(st.local_track.id)
-                                      ? t('Remove from Liked', 'Удалить из любимых')
-                                      : t('Save to Liked Songs', 'В любимые треки')
-                                  }
+                                  title={t('Liked Songs & Playlists', 'Любимые и плейлисты')}
                                   className={`w-7 h-7 sm:w-8 sm:h-8 rounded-xl bg-cat-surface0 hover:bg-cat-surface1 flex items-center justify-center transition-all cursor-pointer active:scale-95 ${
                                     st.local_track && likedTrackIds.includes(st.local_track.id)
                                       ? 'text-cat-red'
@@ -730,16 +653,6 @@ export const SearchImport: React.FC<SearchImportProps> = ({ onOpenPlaylist, onBa
                                   <Play className="w-3.5 h-3.5 sm:w-4 sm:h-4 fill-current ml-0.5" />
                                 </button>
 
-                                <button
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    setAddToPlaylistTrack(st.local_track || null);
-                                  }}
-                                  title={t('Add to playlist', 'Добавить в плейлист')}
-                                  className="w-7 h-7 sm:w-8 sm:h-8 rounded-xl bg-cat-surface0 hover:bg-cat-surface1 flex items-center justify-center text-cat-subtext0 hover:text-cat-mauve transition-all cursor-pointer active:scale-95"
-                                >
-                                  <ListPlus className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
-                                </button>
                               </div>
                             ) : (
                               <div className="flex items-center gap-1 sm:gap-1.5">
@@ -777,37 +690,17 @@ export const SearchImport: React.FC<SearchImportProps> = ({ onOpenPlaylist, onBa
                                 <button
                                   onClick={(e) => {
                                     e.stopPropagation();
-                                    handleLikeSpotifyTrack(st);
-                                  }}
-                                  disabled={likingTrackId === st.id || downloadingTrackId === st.id}
-                                  className="w-7 h-7 sm:w-auto sm:h-auto p-0 sm:px-2.5 sm:py-1.5 rounded-xl bg-cat-surface0 hover:bg-cat-surface1 border border-cat-surface1/40 text-cat-text hover:text-cat-red flex items-center justify-center gap-1.5 text-xs font-semibold transition-all disabled:opacity-50 cursor-pointer active:scale-95 shadow-xs flex-shrink-0"
-                                  title={t(
-                                    'Add to Liked Songs (track will download automatically)',
-                                    'Добавить в любимые треки (трек скачается автоматически)'
-                                  )}
-                                >
-                                  {likingTrackId === st.id ? (
-                                    <Loader2 className="w-3.5 h-3.5 animate-spin text-cat-red" />
-                                  ) : (
-                                    <Heart className="w-3.5 h-3.5 text-cat-red" />
-                                  )}
-                                  <span className="hidden md:inline">{t('To Liked', 'В любимые')}</span>
-                                </button>
-
-                                <button
-                                  onClick={(e) => {
-                                    e.stopPropagation();
                                     setAddToPlaylistSpotify(st);
                                   }}
-                                  disabled={likingTrackId === st.id || downloadingTrackId === st.id}
-                                  className="w-7 h-7 sm:w-auto sm:h-auto p-0 sm:px-2.5 sm:py-1.5 rounded-xl bg-cat-surface0 hover:bg-cat-surface1 border border-cat-surface1/40 text-cat-text hover:text-cat-mauve flex items-center justify-center gap-1.5 text-xs font-semibold transition-all disabled:opacity-50 cursor-pointer active:scale-95 shadow-xs flex-shrink-0"
+                                  disabled={downloadingTrackId === st.id}
+                                  className="w-7 h-7 sm:w-auto sm:h-auto p-0 sm:px-2.5 sm:py-1.5 rounded-xl bg-cat-surface0 hover:bg-cat-surface1 border border-cat-surface1/40 text-cat-text hover:text-cat-red flex items-center justify-center gap-1.5 text-xs font-semibold transition-all disabled:opacity-50 cursor-pointer active:scale-95 shadow-xs flex-shrink-0"
                                   title={t(
-                                    'Add to playlist (track will download automatically)',
-                                    'Добавить в плейлист (трек скачается автоматически)'
+                                    'Liked Songs & Playlists (track will download automatically)',
+                                    'Любимые и плейлисты (трек скачается автоматически)'
                                   )}
                                 >
-                                  <ListPlus className="w-3.5 h-3.5 text-cat-mauve" />
-                                  <span className="hidden md:inline">{t('To Playlist', 'В плейлист')}</span>
+                                  <Heart className="w-3.5 h-3.5 text-cat-red" />
+                                  <span className="hidden md:inline">{t('Save', 'Сохранить')}</span>
                                 </button>
 
                                 {!isPlayingThisInstant && (
@@ -816,7 +709,7 @@ export const SearchImport: React.FC<SearchImportProps> = ({ onOpenPlaylist, onBa
                                       e.stopPropagation();
                                       handleDownloadSingle(st);
                                     }}
-                                    disabled={likingTrackId === st.id || downloadingTrackId === st.id}
+                                    disabled={downloadingTrackId === st.id}
                                     className="hidden md:inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl bg-cat-mauve/20 hover:bg-cat-mauve text-cat-mauve hover:text-cat-base text-xs font-bold transition-all disabled:opacity-50 cursor-pointer active:scale-95 shadow-xs"
                                     title={t('Download to server in high quality', 'Скачать на сервер в высоком качестве')}
                                   >
@@ -1119,7 +1012,6 @@ export const SearchImport: React.FC<SearchImportProps> = ({ onOpenPlaylist, onBa
           position={menuState.pos}
           onClose={() => setMenuState(null)}
           onAddToQueue={(t) => addToQueue(t)}
-          onAddToPlaylist={(t) => setAddToPlaylistTrack(t)}
           onBlacklist={handleBlacklist}
         />
       )}

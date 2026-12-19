@@ -12,6 +12,7 @@ interface TrackRowProps {
   isLikedOverride?: boolean;
   onPlay: () => void;
   onOpenMenu: (e: React.MouseEvent, track: Track) => void;
+  onOpenPlaylists?: (track: Track) => void;
 }
 
 export const TrackRow: React.FC<TrackRowProps> = ({
@@ -21,8 +22,9 @@ export const TrackRow: React.FC<TrackRowProps> = ({
   isLikedOverride,
   onPlay,
   onOpenMenu,
+  onOpenPlaylists,
 }) => {
-  const { currentTrack, isPlaying, likedTrackIds, toggleLikeTrack } = usePlayerStore();
+  const { currentTrack, isPlaying, likedTrackIds } = usePlayerStore();
   const { lang, t } = useI18nStore();
   const isCurrent = currentTrack?.id === track.id;
   const isLiked = isLikedOverride !== undefined ? isLikedOverride : likedTrackIds.includes(track.id);
@@ -119,9 +121,9 @@ export const TrackRow: React.FC<TrackRowProps> = ({
         <button
           onClick={(e) => {
             e.stopPropagation();
-            toggleLikeTrack(track.id, track, !isLiked);
+            onOpenPlaylists?.(track);
           }}
-          title={isLiked ? t('Remove from Liked', 'Удалить из любимых') : t('Save to Liked Songs', 'В любимые треки')}
+          title={t('Liked Songs & Playlists', 'Любимые и плейлисты')}
           className={`p-1.5 rounded-lg transition-all cursor-pointer active:scale-95 ${
             isLiked
               ? 'text-cat-red hover:opacity-80 opacity-100'

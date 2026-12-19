@@ -1,5 +1,5 @@
 import React, { useEffect, useRef } from 'react';
-import { ListPlus, Ban, FolderPlus, Trash2, Heart, Sparkles, Mic2 } from 'lucide-react';
+import { ListPlus, Ban, Trash2, Sparkles, Mic2 } from 'lucide-react';
 import { ArtistLinks } from './ArtistLinks';
 import { useNavigationStore } from '../store/navigationStore';
 import { splitArtistNames } from '../utils/artistParser';
@@ -13,10 +13,8 @@ import { evictTrackOfflineCache } from '../utils/offline';
 interface ContextMenuProps {
   track: Track;
   position: { x: number; y: number };
-  isLikedOverride?: boolean;
   onClose: () => void;
   onAddToQueue: (track: Track) => void;
-  onAddToPlaylist?: (track: Track) => void;
   onRemoveFromPlaylist?: (track: Track) => void;
   onBlacklist: (track: Track) => void;
 }
@@ -24,17 +22,13 @@ interface ContextMenuProps {
 export const ContextMenu: React.FC<ContextMenuProps> = ({
   track,
   position,
-  isLikedOverride,
   onClose,
   onAddToQueue,
-  onAddToPlaylist,
   onRemoveFromPlaylist,
   onBlacklist,
 }) => {
   const menuRef = useRef<HTMLDivElement>(null);
-  const { likedTrackIds, toggleLikeTrack } = usePlayerStore();
   const { t } = useI18nStore();
-  const isLiked = isLikedOverride !== undefined ? isLikedOverride : likedTrackIds.includes(track.id);
 
   const handleRedownloadStudio = async () => {
     onClose();
@@ -98,7 +92,7 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
 
   // Adjust position so it doesn't overflow screen
   const safeX = Math.max(10, Math.min(position.x, window.innerWidth - 220));
-  const safeY = Math.max(10, Math.min(position.y, window.innerHeight - 310));
+  const safeY = Math.max(10, Math.min(position.y, window.innerHeight - 240));
 
   return (
     <>
@@ -149,30 +143,6 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
           <ListPlus className="w-4 h-4 text-cat-mauve" />
           {t('Add to Queue', 'В очередь')}
         </button>
-
-        <button
-          onClick={() => {
-            toggleLikeTrack(track.id, track, !isLiked);
-            onClose();
-          }}
-          className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-cat-text hover:bg-cat-surface0 text-left transition-colors"
-        >
-          <Heart className={`w-4 h-4 ${isLiked ? 'fill-current text-cat-red' : 'text-cat-subtext0'}`} />
-          {isLiked ? t('Remove from Liked', 'Удалить из любимых') : t('Save to Liked Songs', 'В любимые треки')}
-        </button>
-
-        {onAddToPlaylist && (
-          <button
-            onClick={() => {
-              onAddToPlaylist(track);
-              onClose();
-            }}
-            className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-cat-text hover:bg-cat-surface0 text-left transition-colors"
-          >
-            <FolderPlus className="w-4 h-4 text-cat-peach" />
-            {t('Add to Playlist', 'Добавить в плейлист')}
-          </button>
-        )}
 
         {onRemoveFromPlaylist && (
           <button

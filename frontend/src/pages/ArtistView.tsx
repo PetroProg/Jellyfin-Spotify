@@ -12,7 +12,6 @@ import {
   Search,
   X,
   Heart,
-  ListPlus,
   Download,
   Check,
   Loader2,
@@ -38,7 +37,6 @@ import { AddToPlaylistModal } from '../components/AddToPlaylistModal';
 import { ScrollToTopButton } from '../components/ScrollToTopButton';
 import { usePlayerStore } from '../store/playerStore';
 import { useNavigationStore } from '../store/navigationStore';
-import { useOfflineStore } from '../store/offlineStore';
 import { toast } from '../store/toastStore';
 import { useI18nStore, formatTrackCount } from '../store/i18nStore';
 import {
@@ -46,7 +44,6 @@ import {
   getOfflineArtistTracks,
   normalizeArtistCompare,
 } from '../utils/artistParser';
-import { addTrackToOfflinePlaylist, shouldTrackBeCachedOffline } from '../utils/offline';
 
 interface ArtistViewProps {
   artistName: string;
@@ -88,7 +85,6 @@ export const ArtistView: React.FC<ArtistViewProps> = ({ artistName, onBack }) =>
     shufflePlay,
     addToQueue,
     likedTrackIds,
-    toggleLikeTrack,
   } = usePlayerStore();
 
   const [data, setData] = useState<ArtistPageData | null>(null);
@@ -116,7 +112,6 @@ export const ArtistView: React.FC<ArtistViewProps> = ({ artistName, onBack }) =>
 
   // Row action states
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
-  const [likingId, setLikingId] = useState<string | null>(null);
   const [menuState, setMenuState] = useState<{ track: Track; pos: { x: number; y: number } } | null>(null);
   const [addToPlaylistTrack, setAddToPlaylistTrack] = useState<Track | null>(null);
   const [addToPlaylistCatalog, setAddToPlaylistCatalog] = useState<ArtistCatalogTrack | null>(null);
@@ -545,44 +540,6 @@ export const ArtistView: React.FC<ArtistViewProps> = ({ artistName, onBack }) =>
     }
   };
 
-  const handleLikeCatalogTrack = async (item: ArtistCatalogTrack) => {
-    if (item.is_downloaded && item.local_track) {
-      const liked = likedTrackIds.includes(item.local_track.id);
-      toggleLikeTrack(item.local_track.id, item.local_track, !liked);
-      return;
-    }
-    if (likingId) return;
-    setLikingId(item.id);
-    try {
-      const res = await apiRequest<{ success: boolean; track: Track; liked?: boolean }>('/tracks/download-single', {
-        method: 'POST',
-        body: JSON.stringify({ track: item, isLikedOnly: true }),
-        timeoutMs: 300000,
-      });
-      if (res.success && res.track) {
-        const updatedLiked = Array.from(new Set([...usePlayerStore.getState().likedTrackIds, res.track.id]));
-        usePlayerStore.setState({ likedTrackIds: updatedLiked });
-        try {
-          localStorage.setItem('jellyfy_cached_liked_ids', JSON.stringify(updatedLiked));
-        } catch (_) {}
-        addTrackToOfflinePlaylist(-1, res.track);
-        if (shouldTrackBeCachedOffline(res.track.id, -1, updatedLiked)) {
-          useOfflineStore.getState().cacheTrack(res.track);
-        }
-        window.dispatchEvent(
-          new CustomEvent('jellyfy:instant_track_downloaded', {
-            detail: { spotifyId: item.id, track: res.track },
-          })
-        );
-        toast.success(t(`"${item.title}" added to Liked Songs`, `«${item.title}» добавлена в Любимые`));
-      }
-    } catch (err: any) {
-      toast.error(err?.message || t('Error liking track', 'Ошибка добавления в любимые'));
-    } finally {
-      setLikingId(null);
-    }
-  };
-
   const handleBlacklist = async (track: Track) => {
     try {
       await apiRequest('/blacklist', {
@@ -625,7 +582,6 @@ export const ArtistView: React.FC<ArtistViewProps> = ({ artistName, onBack }) =>
     const isDownloaded = item.is_downloaded && Boolean(item.local_track);
     const isLiked = isDownloaded && item.local_track ? likedTrackIds.includes(item.local_track.id) : false;
     const isDownloadingThis = downloadingId === item.id;
-    const isLikingThis = likingId === item.id;
 
     return (
       <div
@@ -709,26 +665,23 @@ export const ArtistView: React.FC<ArtistViewProps> = ({ artistName, onBack }) =>
             {formatDuration(item.duration_ms)}
           </span>
 
-          {/* Like */}
+          {/* Liked Songs & Playlists */}
           <button
-            onClick={() => handleLikeCatalogTrack(item)}
-            disabled={isLikingThis}
-            title={
-              isLiked
-                ? t('Remove from Liked', 'Удалить из любимых')
-                : t('Save to Liked Songs', 'В любимые треки')
-            }
+            onClick={() => {
+              if (isDownloaded && item.local_track) {
+                setAddToPlaylistTrack(item.local_track);
+              } else {
+                setAddToPlaylistCatalog(item);
+              }
+            }}
+            title={t('Liked Songs & Playlists', 'Любимые и плейлисты')}
             className={`p-1.5 rounded-xl transition-all active:scale-95 cursor-pointer ${
               isLiked
                 ? 'text-cat-red'
                 : 'text-cat-subtext0 hover:text-cat-red hover:bg-cat-surface0'
             }`}
           >
-            {isLikingThis ? (
-              <Loader2 className="w-4 h-4 animate-spin text-cat-red" />
-            ) : (
-              <Heart className={`w-4 h-4 ${isLiked ? 'fill-current' : ''}`} />
-            )}
+            <Heart className={`w-4 h-4 ${isLiked ? 'fill-current' : ''}`} />
           </button>
 
           {/* Add to Queue */}
@@ -741,21 +694,6 @@ export const ArtistView: React.FC<ArtistViewProps> = ({ artistName, onBack }) =>
             className="hidden sm:flex p-1.5 rounded-xl text-cat-subtext0 hover:text-cat-mauve hover:bg-cat-surface0 transition-all active:scale-95 cursor-pointer"
           >
             <ListEnd className="w-4 h-4" />
-          </button>
-
-          {/* Add to Playlist */}
-          <button
-            onClick={() => {
-              if (isDownloaded && item.local_track) {
-                setAddToPlaylistTrack(item.local_track);
-              } else {
-                setAddToPlaylistCatalog(item);
-              }
-            }}
-            title={t('Add to Playlist', 'Добавить в плейлист')}
-            className="p-1.5 rounded-xl text-cat-subtext0 hover:text-cat-peach hover:bg-cat-surface0 transition-all active:scale-95 cursor-pointer"
-          >
-            <ListPlus className="w-4 h-4" />
           </button>
 
           {/* Download (if external) or 3-Dots Context Menu (if local) */}
@@ -1205,6 +1143,7 @@ export const ArtistView: React.FC<ArtistViewProps> = ({ artistName, onBack }) =>
                       index={i}
                       onPlay={() => playTrack(track, filteredLocalTracks, i, null)}
                       onOpenMenu={(e, tr) => setMenuState({ track: tr, pos: { x: e.clientX, y: e.clientY } })}
+                      onOpenPlaylists={(tr) => setAddToPlaylistTrack(tr)}
                     />
                   ))}
                 </div>
@@ -1433,6 +1372,7 @@ export const ArtistView: React.FC<ArtistViewProps> = ({ artistName, onBack }) =>
                     index={i}
                     onPlay={() => playTrack(track, filteredLocalTracks, i, null)}
                     onOpenMenu={(e, tr) => setMenuState({ track: tr, pos: { x: e.clientX, y: e.clientY } })}
+                    onOpenPlaylists={(tr) => setAddToPlaylistTrack(tr)}
                   />
                 ))}
               </div>
@@ -1512,7 +1452,6 @@ export const ArtistView: React.FC<ArtistViewProps> = ({ artistName, onBack }) =>
           position={menuState.pos}
           onClose={() => setMenuState(null)}
           onAddToQueue={(tr) => addToQueue(tr)}
-          onAddToPlaylist={(tr) => setAddToPlaylistTrack(tr)}
           onBlacklist={handleBlacklist}
         />
       )}

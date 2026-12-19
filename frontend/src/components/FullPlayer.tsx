@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { 
   ChevronDown, Heart, Shuffle, SkipBack, Play, Pause, 
-  SkipForward, Repeat, Repeat1, Music2, Sparkles, FolderPlus,
+  SkipForward, Repeat, Repeat1, Music2, Sparkles,
   Ban, Radio, ListMusic, Loader2
 } from 'lucide-react';
 import { usePlayerStore } from '../store/playerStore';
@@ -35,7 +35,6 @@ export const FullPlayer: React.FC = () => {
     isFullPlayerOpen,
     setFullPlayerOpen,
     likedTrackIds,
-    toggleLikeTrack,
     loadLikes,
     blacklistTrack,
     setQueueOpen,
@@ -51,15 +50,6 @@ export const FullPlayer: React.FC = () => {
   useEffect(() => {
     loadLikes();
   }, []);
-
-  const handleToggleLike = async () => {
-    if (!currentTrack) return;
-    try {
-      await toggleLikeTrack(currentTrack.id, currentTrack, !isLiked);
-    } catch (e) {
-      console.warn(e);
-    }
-  };
 
   const handleBlacklistCurrent = async () => {
     if (!currentTrack || blacklisting) return;
@@ -177,14 +167,7 @@ export const FullPlayer: React.FC = () => {
         <div className="flex items-center gap-1 shrink-0">
           <button
             onClick={() => setIsAddToPlaylistOpen(true)}
-            title={t('Add to Playlist', 'Добавить в плейлист')}
-            className="p-2 rounded-full text-cat-subtext0 hover:text-cat-text transition-transform active:scale-125"
-          >
-            <FolderPlus className="w-7 h-7" />
-          </button>
-          <button
-            onClick={handleToggleLike}
-            title={isLiked ? t('Remove from Liked', 'Удалить из любимых') : t('Save to Liked Songs', 'В любимые треки')}
+            title={t('Liked Songs & Playlists', 'Любимые и плейлисты')}
             className={`p-2 rounded-full transition-transform active:scale-125 ${
               isLiked ? 'text-cat-red' : 'text-cat-subtext0 hover:text-cat-text'
             }`}

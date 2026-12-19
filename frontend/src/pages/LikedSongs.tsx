@@ -505,6 +505,7 @@ export const LikedSongs: React.FC<LikedSongsProps> = ({ onBack }) => {
               isLikedOverride={true}
               onPlay={() => playTrack(track, tracks, i, LIKED_PLAYLIST_ID)}
               onOpenMenu={(e, t) => setMenuState({ track: t, pos: { x: e.clientX, y: e.clientY } })}
+              onOpenPlaylists={(t) => setAddToPlaylistTrack(t)}
             />
           ))
         )}
@@ -514,10 +515,8 @@ export const LikedSongs: React.FC<LikedSongsProps> = ({ onBack }) => {
         <ContextMenu
           track={menuState.track}
           position={menuState.pos}
-          isLikedOverride={true}
           onClose={() => setMenuState(null)}
           onAddToQueue={(t) => addToQueue(t)}
-          onAddToPlaylist={(t) => setAddToPlaylistTrack(t)}
           onBlacklist={handleBlacklist}
         />
       )}
