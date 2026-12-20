@@ -249,6 +249,9 @@ try {
   db.exec('ALTER TABLE playlists ADD COLUMN daily_mix_tracks_json TEXT;');
 } catch (_) {}
 try {
+  db.exec('ALTER TABLE playlists ADD COLUMN daily_mix_reserve_json TEXT;');
+} catch (_) {}
+try {
   db.exec('ALTER TABLE playlists ADD COLUMN deleted_at DATETIME DEFAULT NULL;');
 } catch (_) {}
 try {

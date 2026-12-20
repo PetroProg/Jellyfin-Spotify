@@ -723,6 +723,14 @@ export async function resumePlaylistDownload(playlistId: number, existingJobId?:
       targetTracks = playlistData.tracks || [];
     }
 
+    let persistedReserves: SpotifyTrack[] = [];
+    if (playlist.daily_mix_reserve_json) {
+      try {
+        const parsed = JSON.parse(playlist.daily_mix_reserve_json);
+        if (Array.isArray(parsed)) persistedReserves = parsed;
+      } catch (_) {}
+    }
+
     if (!targetTracks || targetTracks.length === 0) {
       return { success: false, queued: 0, message: 'Не удалось получить треки для загрузки' };
     }
@@ -751,6 +759,10 @@ export async function resumePlaylistDownload(playlistId: number, existingJobId?:
           WHERE id = ?
         `).run(playlistData.tracks.length, initialDownloaded, jobId);
       }
+    }
+
+    if (persistedReserves.length > 0 && !jobReserveTracks.has(jobId!)) {
+      jobReserveTracks.set(jobId!, [...persistedReserves]);
     }
 
     // Get tracks already linked to this playlist
@@ -854,15 +866,44 @@ async function runWorkerLoop() {
       // pull the next reserve track into the same position so the mix still reaches its full target count (e.g. 25/25).
       try {
         if (!linkedNewTrack && item.playlistId) {
-          const reserves = jobReserveTracks.get(item.jobId);
+          let reserves = jobReserveTracks.get(item.jobId);
+          if (!reserves) {
+            const plReserveRow: any = db.prepare('SELECT daily_mix_reserve_json FROM playlists WHERE id = ? AND deleted_at IS NULL').get(item.playlistId);
+            if (plReserveRow?.daily_mix_reserve_json) {
+              try {
+                const parsed = JSON.parse(plReserveRow.daily_mix_reserve_json);
+                if (Array.isArray(parsed) && parsed.length > 0) {
+                  reserves = parsed;
+                  jobReserveTracks.set(item.jobId, reserves);
+                }
+              } catch (_) {}
+            }
+          }
           if (reserves && reserves.length > 0) {
-            const plExists = db.prepare('SELECT 1 FROM playlists WHERE id = ? AND deleted_at IS NULL').get(item.playlistId);
-            if (plExists) {
+            const plRow: any = db.prepare('SELECT id, daily_mix_tracks_json FROM playlists WHERE id = ? AND deleted_at IS NULL').get(item.playlistId);
+            if (plRow) {
+              const existingPlTracks: any[] = db.prepare(`
+                SELECT t.spotify_id, LOWER(t.title) as title, LOWER(t.artist) as artist
+                FROM playlist_tracks pt
+                JOIN tracks t ON pt.track_id = t.id
+                WHERE pt.playlist_id = ?
+              `).all(item.playlistId);
+              const existingSet = new Set<string>();
+              for (const r of existingPlTracks) {
+                if (r.spotify_id) existingSet.add(`sp:${r.spotify_id}`);
+                existingSet.add(`name:${r.title}|${r.artist}`);
+              }
+
+              let pickedReserve: SpotifyTrack | null = null;
               while (reserves.length > 0) {
                 const nextReserve = reserves.shift()!;
                 if (isTrackBlacklistedForUser(item.userId, nextReserve.title, nextReserve.artist, nextReserve.id)) {
                   continue;
                 }
+                const alreadyLinked = (nextReserve.id && existingSet.has(`sp:${nextReserve.id}`)) ||
+                  existingSet.has(`name:${nextReserve.title.toLowerCase().trim()}|${nextReserve.artist.toLowerCase().trim()}`);
+                if (alreadyLinked) continue;
+
                 const alreadyInQueue = queue.some(q =>
                   q.playlistId === item.playlistId && (
                     (nextReserve.id && q.track.id === nextReserve.id) ||
@@ -872,16 +913,37 @@ async function runWorkerLoop() {
                 );
                 if (alreadyInQueue) continue;
 
-                console.log(`[Downloader] Backfilling "${item.track.artist} - ${item.track.title}" in playlist ${item.playlistId} with reserve "${nextReserve.artist} - ${nextReserve.title}" (pos ${item.position})`);
+                pickedReserve = nextReserve;
+                break;
+              }
+
+              // Persist updated reserve list (and swap failed track in daily_mix_tracks_json) so restarts preserve backfill state
+              try {
+                let updatedTracksJson = plRow.daily_mix_tracks_json;
+                if (pickedReserve && updatedTracksJson) {
+                  const dmTracks: any[] = JSON.parse(updatedTracksJson) || [];
+                  const replaced = dmTracks.filter(t => !(
+                    (item.track.id && t.id === item.track.id) ||
+                    (String(t.title || '').toLowerCase() === item.track.title.toLowerCase() &&
+                     String(t.artist || '').toLowerCase() === item.track.artist.toLowerCase())
+                  ));
+                  replaced.push({ ...pickedReserve, position: item.position });
+                  updatedTracksJson = JSON.stringify(replaced);
+                }
+                db.prepare('UPDATE playlists SET daily_mix_tracks_json = ?, daily_mix_reserve_json = ? WHERE id = ?')
+                  .run(updatedTracksJson, JSON.stringify(reserves), item.playlistId);
+              } catch (_) {}
+
+              if (pickedReserve) {
+                console.log(`[Downloader] Backfilling "${item.track.artist} - ${item.track.title}" in playlist ${item.playlistId} with reserve "${pickedReserve.artist} - ${pickedReserve.title}" (pos ${item.position})`);
                 queue.push({
                   jobId: item.jobId,
                   userId: item.userId,
                   playlistId: item.playlistId,
-                  track: nextReserve,
+                  track: pickedReserve,
                   position: item.position,
                   isLikedOnly: item.isLikedOnly
                 });
-                break;
               }
             } else {
               jobReserveTracks.delete(item.jobId);
@@ -987,7 +1049,9 @@ export async function findBestStudioAudioSource(
       const isUrl = queryOrUrl.startsWith('http://') || queryOrUrl.startsWith('https://');
       const nodePath = process.execPath || '/usr/local/bin/node';
       const args = [
+        '--force-ipv4',
         '--js-runtimes', `node:${nodePath}`,
+        '--socket-timeout', '10',
         '--dump-json',
         '--flat-playlist'
       ];
@@ -1512,12 +1576,15 @@ async function executeYtDlpMp3Download(
 
     const nodePath = process.execPath || '/usr/local/bin/node';
     const ytDlpArgs = [
+      '--force-ipv4',
       '--js-runtimes', `node:${nodePath}`,
       '--concurrent-fragments', '4',
       '--buffer-size', '16M',
       '--no-mtime',
-      '--socket-timeout', '15',
-      '--extractor-retries', '3',
+      '--socket-timeout', '10',
+      '--retries', '2',
+      '--fragment-retries', '2',
+      '--extractor-retries', '2',
       '--force-overwrites',
       '--no-continue',
       '-f', 'bestaudio[acodec=opus]/bestaudio/best',
@@ -1591,31 +1658,46 @@ async function downloadAudioWithFallback(
   searchOptions?: StudioSearchOptions
 ): Promise<boolean> {
   const primaryUrl = await findBestStudioAudioSource(artist, title, durationMs, bypassCache, searchOptions);
+  const attemptTimeoutMs = Math.min(timeoutMs, 75000);
   const firstAttempt = await executeYtDlpMp3Download(
     primaryUrl,
     outputTemplate,
     targetDir,
     safeTitle,
-    timeoutMs,
+    attemptTimeoutMs,
     lowCpuPriority
   );
   if (firstAttempt.ok) return true;
 
-  // If primary source failed (and didn't hard-timeout), retry once via clean ytsearch fallback
+  // Retry the exact verified primary URL once to rotate away from a dead/blackholed YouTube CDN edge node
+  if (primaryUrl.startsWith('https://')) {
+    console.warn(`[yt-dlp retry] Primary CDN attempt failed for "${artist} - ${title}" (${primaryUrl}). Re-extracting fresh playback URL...`);
+    const cdnRetry = await executeYtDlpMp3Download(
+      primaryUrl,
+      outputTemplate,
+      targetDir,
+      safeTitle,
+      attemptTimeoutMs,
+      lowCpuPriority
+    );
+    if (cdnRetry.ok) return true;
+  }
+
+  // Fallback once via clean ytsearch if primary URL still failed
   const cleanArtist = (artist || '').replace(/[∅Ø]/g, 'O').replace(/^[- \t]+/, '').replace(/[\\/:*?"<>|]/g, ' ').trim();
   const cleanTitle = (title || '').replace(/[∅Ø]/g, 'O').replace(/^[- \t]+/, '').replace(/[\\/:*?"<>|]/g, ' ').trim();
   const fallbackQuery = searchOptions?.excludeVideoIds?.size
     ? `ytsearch1:${cleanArtist} - ${cleanTitle} studio audio`
     : `ytsearch1:${cleanArtist} - ${cleanTitle}`;
 
-  if (!firstAttempt.timedOut && primaryUrl !== fallbackQuery) {
+  if (primaryUrl !== fallbackQuery) {
     console.warn(`[yt-dlp retry] Primary source ${primaryUrl} failed for "${artist} - ${title}". Retrying with search fallback...`);
     const secondAttempt = await executeYtDlpMp3Download(
       fallbackQuery,
       outputTemplate,
       targetDir,
       safeTitle,
-      timeoutMs,
+      attemptTimeoutMs,
       lowCpuPriority
     );
     return secondAttempt.ok;

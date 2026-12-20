@@ -2687,8 +2687,10 @@ async function generateDailyMixesInternal(userId: number, today: string): Promis
       }
     }
 
-    const reserveTracks: SpotifyTrack[] = extraPool
-      .slice(eI, eI + 10)
+    const remainingExtra = extraPool.slice(eI);
+    const reserveNew = remainingExtra.filter(e => e.type === 'new').slice(0, 10);
+    const reserveFallback = remainingExtra.filter(e => e.type !== 'new').slice(0, 5);
+    const reserveTracks: SpotifyTrack[] = [...reserveNew, ...reserveFallback]
       .map(e => ({
         id: e.track.spotify_id || e.track.id || `res_${Math.abs(hashCode(normalizeTrackKey(e.track.artist, e.track.title)))}`,
         title: e.track.title,
@@ -2831,8 +2833,8 @@ async function generateDailyMixesInternal(userId: number, today: string): Promis
       insertManyPt(localTracksToInsert);
     }
 
-    db.prepare('UPDATE playlists SET daily_mix_tracks_json = ? WHERE id = ?')
-      .run(JSON.stringify(tracksToDownload), mixPlaylistId);
+    db.prepare('UPDATE playlists SET daily_mix_tracks_json = ?, daily_mix_reserve_json = ? WHERE id = ?')
+      .run(JSON.stringify(tracksToDownload), JSON.stringify(pm.reserveTracks), mixPlaylistId);
 
     if (tracksToDownload.length > 0) {
       const jobId = `dm_${mixPlaylistId}_${Date.now().toString(36)}`;
