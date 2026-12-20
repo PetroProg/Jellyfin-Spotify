@@ -1692,26 +1692,6 @@ export const Settings: React.FC<SettingsProps> = ({ onBack }) => {
                 })}
               </div>
             </div>
-
-            {/* Free Open Recommendation Engines Status */}
-            <div className="p-4 rounded-2xl bg-cat-surface0/40 border border-cat-surface1/30 space-y-2">
-              <div className="flex items-center justify-between gap-2 flex-wrap">
-                <div className="flex items-center gap-2 flex-wrap">
-                  <h4 className="text-xs font-bold text-cat-text">
-                    {t('Recommendation Engine', 'Источники рекомендаций')}
-                  </h4>
-                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-cat-green/20 text-cat-green border border-cat-green/30">
-                    <CheckCircle2 className="w-3 h-3" /> {t('Active • Free (No Keys)', 'Активно • Бесплатно без ключей')}
-                  </span>
-                </div>
-              </div>
-              <p className="text-[11px] text-cat-subtext0 leading-relaxed">
-                {t(
-                  'Combines ListenBrainz track/artist similarity, Deezer Artist Radio, human co-occurrence playlists, and your listening history — no paid subscriptions or API keys required.',
-                  'Объединяет трековую и артист-схожесть ListenBrainz (MetaBrainz), Deezer Artist Radio, пользовательские плейлисты и вашу историю прослушиваний — полностью бесплатно и без API-ключей.'
-                )}
-              </p>
-            </div>
           </div>
         </section>
 
