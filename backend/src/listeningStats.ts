@@ -51,6 +51,25 @@ const MAX_PAST_DRIFT_MS = 30 * 24 * 60 * 60 * 1000; // 30 days for offline outbo
 const MAX_FUTURE_DRIFT_MS = 5 * 60 * 1000; // 5 minutes clock skew
 const VISUAL_RESET_SETTING_KEY = 'listening_stats_visual_reset_at';
 
+type ListeningChangeListener = (event: { type: 'record' | 'reset'; userId?: number }) => void;
+const listeningChangeListeners: ListeningChangeListener[] = [];
+
+export function registerListeningChangeListener(listener: ListeningChangeListener): void {
+  if (!listeningChangeListeners.includes(listener)) {
+    listeningChangeListeners.push(listener);
+  }
+}
+
+function notifyListeningChange(event: { type: 'record' | 'reset'; userId?: number }): void {
+  for (const listener of listeningChangeListeners) {
+    try {
+      listener(event);
+    } catch (err: any) {
+      console.warn('[ListeningStats] Listener error:', err?.message || err);
+    }
+  }
+}
+
 export function getListeningStatsResetAt(): string | null {
   const row = db
     .prepare('SELECT value FROM app_settings WHERE key = ?')
@@ -64,7 +83,22 @@ export function resetListeningStatsVisual(): string {
   db.prepare(
     'INSERT INTO app_settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'
   ).run(VISUAL_RESET_SETTING_KEY, nowSqlite);
+  notifyListeningChange({ type: 'reset' });
   return nowSqlite;
+}
+
+export function hardResetListeningLogs(): { deletedRows: number; resetAt: string } {
+  const nowSqlite = formatUtcSqliteDate(new Date());
+  const tx = db.transaction(() => {
+    const del = db.prepare('DELETE FROM listening_logs').run();
+    db.prepare(
+      'INSERT INTO app_settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'
+    ).run(VISUAL_RESET_SETTING_KEY, nowSqlite);
+    return Number(del.changes) || 0;
+  });
+  const deletedRows = tx();
+  notifyListeningChange({ type: 'reset' });
+  return { deletedRows, resetAt: nowSqlite };
 }
 
 export function formatUtcSqliteDate(date: Date): string {
@@ -186,6 +220,7 @@ export function recordListeningEvent(
     playedAtSqlite
   );
 
+  notifyListeningChange({ type: 'record', userId });
   return { ok: true, listenedSec };
 }
 

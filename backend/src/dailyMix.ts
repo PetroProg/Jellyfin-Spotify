@@ -13,6 +13,12 @@ import {
   fetchListenBrainzRecommendations,
   fetchListenBrainzTagsForSample
 } from './listenbrainz';
+import { getListeningStatsResetAt } from './listeningStats';
+import {
+  recomputeUserTasteRatings,
+  computeDynamicNewTrackTarget,
+  UserTasteProfile
+} from './tasteRating';
 
 export interface CategoryConfig {
   key: string;
@@ -1364,11 +1370,18 @@ function loadUserListeningEngagement(userId: number): {
   const artistStats = new Map<string, ArtistEngagementStat>();
 
   try {
-    const rows = db.prepare(`
-      SELECT track_title, track_artist, duration_sec, listened_sec, played_at
-      FROM listening_logs
-      WHERE user_id = ? AND played_at >= datetime('now', '-90 days')
-    `).all(userId) as Array<{
+    const resetAt = getListeningStatsResetAt();
+    const rows = (resetAt
+      ? db.prepare(`
+          SELECT track_title, track_artist, duration_sec, listened_sec, played_at
+          FROM listening_logs
+          WHERE user_id = ? AND played_at > ? AND played_at >= datetime('now', '-90 days')
+        `).all(userId, resetAt)
+      : db.prepare(`
+          SELECT track_title, track_artist, duration_sec, listened_sec, played_at
+          FROM listening_logs
+          WHERE user_id = ? AND played_at >= datetime('now', '-90 days')
+        `).all(userId)) as Array<{
       track_title: string;
       track_artist: string;
       duration_sec: number;
@@ -1831,6 +1844,7 @@ async function generateDailyMixesInternal(userId: number, today: string): Promis
     artists: ClusterArtist[];
     userTracks: (any & { engagementScore: number })[];
   }>();
+  const artistCategoryOverrides = new Map<string, string>();
 
   const ensureCluster = (catKey: string) => {
     if (!rawClusters.has(catKey)) {
@@ -1877,6 +1891,8 @@ async function generateDailyMixesInternal(userId: number, today: string): Promis
       cat = 'pop_ru';
     }
 
+    artistCategoryOverrides.set(artistKey, cat);
+
     const cluster = ensureCluster(cat);
     cluster.artists.push({
       key: artistKey,
@@ -1900,6 +1916,32 @@ async function generateDailyMixesInternal(userId: number, today: string): Promis
     for (const t of info.tracks) {
       if (!cluster.userTracks.some(existing => existing.id === t.id)) {
         cluster.userTracks.push(t);
+      }
+    }
+  }
+
+  // Recompute fresh persistent genre/subgenre/artist taste ratings using newly resolved metadata + context overrides
+  const tasteProfile: UserTasteProfile = recomputeUserTasteRatings(userId, artistCategoryOverrides);
+
+  // Enrich cluster artist & familiar track weights with persistent artist taste ratings
+  for (const cluster of rawClusters.values()) {
+    for (const a of cluster.artists) {
+      const aRating = tasteProfile.artists.get(a.key);
+      if (aRating) {
+        const ratingBoost = aRating.rating > 0
+          ? Math.min(35, aRating.rating * 0.45) + (aRating.isTopPlayed ? 6 : 0)
+          : 0;
+        const ratingPenalty = aRating.penaltyScore > 0
+          ? Math.min(8, aRating.penaltyScore * 0.5)
+          : 0;
+        a.engagementScore = Math.max(0.5, a.engagementScore + ratingBoost - ratingPenalty);
+      }
+    }
+    for (const ut of cluster.userTracks) {
+      const pa = extractPrimaryArtist(ut.artist).toLowerCase();
+      const aRating = tasteProfile.artists.get(pa);
+      if (aRating && aRating.rating > 0) {
+        ut.engagementScore = (ut.engagementScore || 1) + Math.min(12, aRating.rating * 0.2) + (aRating.isTopPlayed ? 2.5 : 0);
       }
     }
   }
@@ -1973,26 +2015,28 @@ async function generateDailyMixesInternal(userId: number, today: string): Promis
   }
 
   // Only keep clusters with >= 3 distinct user artists and >= 3 tracks (eliminates 1-artist fallback garbage mixes!)
-  const scoreCluster = (c: { artists: ClusterArtist[]; userTracks: any[] }) =>
-    c.artists.reduce((acc, a) => acc + a.engagementScore, 0);
+  const scoreCluster = (catKey: string, c: { artists: ClusterArtist[]; userTracks: any[] }) => {
+    const clusterEng = c.artists.reduce((acc, a) => acc + a.engagementScore, 0);
+    const catRating = tasteProfile.categories.get(catKey)?.rating || 0;
+    return clusterEng + catRating * 1.4;
+  };
 
   let validClusters = Array.from(rawClusters.entries())
     .filter(([_, c]) => c.artists.length >= 3 && c.userTracks.length >= 3)
-    .sort((a, b) => scoreCluster(b[1]) - scoreCluster(a[1]))
+    .sort((a, b) => scoreCluster(b[0], b[1]) - scoreCluster(a[0], a[1]))
     .slice(0, 6);
 
   // Relax threshold ONLY for very small user libraries that have no cluster with >= 3 artists
   if (validClusters.length === 0) {
     validClusters = Array.from(rawClusters.entries())
       .filter(([_, c]) => c.userTracks.length >= 2)
-      .sort((a, b) => scoreCluster(b[1]) - scoreCluster(a[1]))
+      .sort((a, b) => scoreCluster(b[0], b[1]) - scoreCluster(a[0], a[1]))
       .slice(0, 3);
   }
   if (validClusters.length === 0 && rawClusters.size > 0) {
     validClusters = [Array.from(rawClusters.entries())[0]];
   }
 
-  const TARGET_MIX_SIZE = 25;
   const recentHistoryKeys = getRecentDailyMixHistoryKeys(userId, 14);
   const lastFmEnabled = Boolean(getLastFmApiKey());
 
@@ -2080,7 +2124,7 @@ async function generateDailyMixesInternal(userId: number, today: string): Promis
     }
 
     // 2. Qualified Recurrent tracks (ONLY songs the user actually listened through >= 60% in prior mixes!)
-    const maxRecurrentCount = Math.min(6, Math.max(3, Math.round((TARGET_MIX_SIZE - familiarTracks.length) * 0.25)));
+    const maxRecurrentCount = Math.min(6, Math.max(3, Math.round((25 - familiarTracks.length) * 0.25)));
     const recurrentPool = getRecurrentCandidatesForCategory(
       userId,
       catKey,
@@ -2101,7 +2145,26 @@ async function generateDailyMixesInternal(userId: number, today: string): Promis
       recurrentArtistsUsed.add(pa);
     }
 
-    const TARGET_FRESH_COUNT = Math.max(0, TARGET_MIX_SIZE - familiarTracks.length - recurrentTracks.length);
+    // 3. Dynamic fresh discovery quota driven by Genre Rating + Genre Plays + Total Plays
+    const catRatingEntry = tasteProfile.categories.get(catKey);
+    const dynamicQuota = computeDynamicNewTrackTarget({
+      noveltyMode: prefs.noveltyMode,
+      familiarCount: familiarTracks.length,
+      recurrentCount: recurrentTracks.length,
+      genreRating: catRatingEntry?.rating || 0,
+      maxUserGenreRating: tasteProfile.maxCategoryRating,
+      genreQualifiedPlays: catRatingEntry?.qualifiedPlays || 0,
+      totalQualifiedPlays: tasteProfile.totalQualifiedPlays
+    });
+    const TARGET_FRESH_COUNT = dynamicQuota.targetFreshCount;
+    const TARGET_MIX_SIZE = dynamicQuota.targetMixSize;
+
+    console.log(
+      `[DailyMix] User ${userId} Mix #${mixNumber} (${catKey}): rating=${dynamicQuota.genreRating}, ` +
+      `genrePlays=${dynamicQuota.genreQualifiedPlays}, totalPlays=${dynamicQuota.totalQualifiedPlays} -> ` +
+      `fresh=${TARGET_FRESH_COUNT} (base=${dynamicQuota.baseNew}+aff=${dynamicQuota.genreAffinityBonus}+gPlay=${dynamicQuota.genrePlayBonus}+tPlay=${dynamicQuota.globalPlayBonus}), ` +
+      `familiar=${familiarTracks.length}, recurrent=${recurrentTracks.length}, total=${TARGET_MIX_SIZE}`
+    );
 
     // Track exclusions for fresh discovery candidates
     const excludedKeys = new Set<string>(ownedTrackKeys);
@@ -2203,16 +2266,25 @@ async function generateDailyMixesInternal(userId: number, today: string): Promis
     };
 
     // Weighted selection of seed artists: top engaged favorites lead, with mild rotation
-    const topPoolCandidates = rankedClusterArtists.slice(0, 22);
+    const seedPoolLimit = TARGET_FRESH_COUNT >= 24 ? 10 : TARGET_FRESH_COUNT >= 18 ? 9 : 8;
+    const topPoolCandidates = rankedClusterArtists.slice(0, 24);
     const seedArtistsPool = weightedSample(
       topPoolCandidates,
       (a) => Math.pow(a.engagementScore, 1.35),
-      Math.min(8, topPoolCandidates.length)
+      Math.min(seedPoolLimit, topPoolCandidates.length)
     );
     // Guarantee the #1 most engaged artist in this cluster is always among seeds
     if (rankedClusterArtists[0] && !seedArtistsPool.some(s => s.key === rankedClusterArtists[0].key)) {
       seedArtistsPool.pop();
       seedArtistsPool.unshift(rankedClusterArtists[0]);
+    }
+
+    // Track subgenre metadata for discovery candidates (for subgenre rating boost)
+    const candidateArtistGenres = new Map<string, string[]>();
+    for (const [aKey, meta] of metadataByArtist.entries()) {
+      if (meta.genres && meta.genres.length > 0) {
+        candidateArtistGenres.set(aKey, meta.genres);
+      }
     }
 
     // Signal 1: Seed artists' unheard top tracks (rank-sorted top 12)
@@ -2306,14 +2378,15 @@ async function generateDailyMixesInternal(userId: number, today: string): Promis
       }
     }
 
-    // Enrich top 16 ListenBrainz track-level recommendations via Deezer search
+    // Enrich top ListenBrainz track-level recommendations via Deezer search (scaled for larger mixes)
     if (lbRecs.similarTracks.length > 0) {
+      const lbLimit = TARGET_FRESH_COUNT >= 24 ? 22 : TARGET_FRESH_COUNT >= 18 ? 19 : 16;
       const topLbTracks = lbRecs.similarTracks
         .filter(item => {
           const tKey = normalizeTrackKey(item.artist, item.title);
           return !excludedKeys.has(tKey) && !recentHistoryKeys.has(tKey);
         })
-        .slice(0, 16);
+        .slice(0, lbLimit);
 
       const maxLbTrackScore = Math.max(1, ...topLbTracks.map(t => t.score));
       for (let i = 0; i < topLbTracks.length; i += 4) {
@@ -2481,13 +2554,14 @@ async function generateDailyMixesInternal(userId: number, today: string): Promis
       });
     }
 
+    const relatedArtistLimit = TARGET_FRESH_COUNT >= 24 ? 26 : TARGET_FRESH_COUNT >= 18 ? 23 : 20;
     const sortedRelated = Array.from(relatedPoolMap.values())
       .sort((a, b) => {
         const sA = (a.fromBoth ? 5 : 0) + a.recCount * 1.4 + a.collabScore * 2.2 + Math.random() * 0.8;
         const sB = (b.fromBoth ? 5 : 0) + b.recCount * 1.4 + b.collabScore * 2.2 + Math.random() * 0.8;
         return sB - sA;
       })
-      .slice(0, 20);
+      .slice(0, relatedArtistLimit);
 
     for (let rIdx = 0; rIdx < sortedRelated.length; rIdx += 5) {
       const rBatch = sortedRelated.slice(rIdx, rIdx + 5);
@@ -2519,12 +2593,15 @@ async function generateDailyMixesInternal(userId: number, today: string): Promis
           }
 
           const tracks = await fetchArtistCandidateTracks(rel.name, rel.deezer_id || relMeta.deezer_id, 10);
-          return { rel, tracks, genreMatches };
+          return { rel, tracks, genreMatches, relGenres: relMeta.genres || [] };
         })
       );
 
       for (const res of batchResults) {
         if (!res || res.tracks.length === 0) continue;
+        if (res.relGenres.length > 0) {
+          candidateArtistGenres.set(res.rel.name.toLowerCase().trim(), res.relGenres);
+        }
         const maxRank = Math.max(1, ...res.tracks.map(t => t.rank || 0));
         for (const cand of res.tracks) {
           const rankBonus = cand.rank ? Math.round((cand.rank / maxRank) * 12) : 4;
@@ -2539,7 +2616,29 @@ async function generateDailyMixesInternal(userId: number, today: string): Promis
       }
     }
 
-    // Apply cross-source consensus bonus & collaborative similar-artist boost to all candidates in unified pool
+    // Collect cached subgenres for remaining candidate artists (from cachedRadioMeta + 1 fast SQLite batch query)
+    for (const [aKey, rMeta] of cachedRadioMeta.entries()) {
+      if (rMeta.genres && rMeta.genres.length > 0 && !candidateArtistGenres.has(aKey)) {
+        candidateArtistGenres.set(aKey, rMeta.genres);
+      }
+    }
+    const missingGenreArtists = Array.from(
+      new Set(Array.from(candidatePool.values()).map(c => c.primaryArtist))
+    ).filter(a => !candidateArtistGenres.has(a)).slice(0, 200);
+    if (missingGenreArtists.length > 0) {
+      try {
+        const ph = missingGenreArtists.map(() => '?').join(',');
+        const rows = db.prepare(`SELECT artist_name, genres FROM artist_metadata WHERE artist_name IN (${ph})`).all(...missingGenreArtists) as Array<{ artist_name: string; genres: string | null }>;
+        for (const r of rows) {
+          const parsed = JSON.parse(r.genres || '[]');
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            candidateArtistGenres.set(r.artist_name, parsed);
+          }
+        }
+      } catch (_) {}
+    }
+
+    // Apply cross-source consensus bonus, collaborative similar-artist boost & Taste Ratings (artist + subgenres)
     const scoredList: { item: ScoredDiscoveryCandidate; finalScore: number }[] = [];
     for (const item of candidatePool.values()) {
       let s = item.score;
@@ -2548,6 +2647,38 @@ async function generateDailyMixesInternal(userId: number, today: string): Promis
       if (collabArt) {
         item.sources.add('collab_artist');
         s += Math.min(24, collabArt.score * 15 + collabArt.hits * 5);
+      }
+
+      // Artist Taste Rating boost / skip & blacklist dampening
+      const artistRatingEntry = tasteProfile.artists.get(item.primaryArtist);
+      if (artistRatingEntry) {
+        if (artistRatingEntry.rating > 0) {
+          const normArtist = tasteProfile.maxArtistRating > 0
+            ? Math.min(1, artistRatingEntry.rating / tasteProfile.maxArtistRating)
+            : 0;
+          s += Math.min(26, normArtist * 18 + Math.min(8, Math.log1p(artistRatingEntry.rating) * 2.2));
+          if (artistRatingEntry.isTopPlayed) s += 5;
+        }
+        if (artistRatingEntry.penaltyScore > 0) {
+          s -= Math.min(18, artistRatingEntry.penaltyScore * 1.4);
+        }
+      }
+
+      // Subgenre Taste Rating boost (aligns candidates with user's favorite subgenres within the category)
+      const candGenres = candidateArtistGenres.get(item.primaryArtist);
+      if (candGenres && candGenres.length > 0 && tasteProfile.maxSubgenreRating > 0) {
+        let subScoreSum = 0;
+        let matchedSubCount = 0;
+        for (const g of candGenres) {
+          const sgEntry = tasteProfile.subgenres.get(String(g || '').toLowerCase().trim());
+          if (sgEntry && sgEntry.rating > 0) {
+            subScoreSum += Math.min(1, sgEntry.rating / tasteProfile.maxSubgenreRating);
+            matchedSubCount++;
+          }
+        }
+        if (matchedSubCount > 0) {
+          s += Math.min(22, (subScoreSum / Math.sqrt(matchedSubCount)) * 16);
+        }
       }
 
       // Multi-source agreement bonus (e.g. Last.fm + Deezer Radio + Deezer Related)
@@ -2568,7 +2699,7 @@ async function generateDailyMixesInternal(userId: number, today: string): Promis
 
     scoredList.sort((a, b) => b.finalScore - a.finalScore);
 
-    // Select TARGET_FRESH_COUNT tracks with strict artist variety (pass 1: max 1/artist, pass 2: max 2/artist)
+    // Select TARGET_FRESH_COUNT tracks with strict artist variety (pass 1: max 1/artist, pass 2: max 2/artist, pass 3 if expanded mix)
     const finalNewTracks: CandidateTrack[] = [];
     const artistCountInMix = new Map<string, number>();
     for (const ft of familiarTracks) {
@@ -2596,8 +2727,11 @@ async function generateDailyMixesInternal(userId: number, today: string): Promis
     if (finalNewTracks.length < TARGET_FRESH_COUNT) {
       pickPass(2);
     }
+    if (TARGET_FRESH_COUNT > 22 && finalNewTracks.length < TARGET_FRESH_COUNT) {
+      pickPass(3);
+    }
 
-    // 4. Assemble final 25 slots evenly spaced (pos 0 is ALWAYS a familiar favorite for 0 ms instant play!)
+    // 4. Assemble final dynamic mix slots evenly spaced (pos 0 is ALWAYS a familiar favorite for 0 ms instant play!)
     const mixSlots: ({ type: 'familiar' | 'recurrent' | 'new'; track: any } | null)[] = new Array(TARGET_MIX_SIZE).fill(null);
     const placedTrackKeys = new Set<string>();
 
@@ -2626,19 +2760,24 @@ async function generateDailyMixesInternal(userId: number, today: string): Promis
       }
     }
 
-    // Space recurrent tracks cleanly across remaining slots
-    const recurrentCandidateSlots = [3, 7, 11, 15, 19, 22, 5, 17, 9, 21];
+    // Space recurrent tracks proportionally across dynamic TARGET_MIX_SIZE
     let rI = 0;
-    for (const pos of recurrentCandidateSlots) {
-      if (rI >= recurrentTracks.length) break;
-      if (!mixSlots[pos]) {
-        if (tryPlaceSlot(pos, 'recurrent', recurrentTracks[rI])) rI++;
+    if (recurrentTracks.length > 0) {
+      const recStep = (TARGET_MIX_SIZE - 3) / Math.max(1, recurrentTracks.length);
+      for (let i = 0; i < recurrentTracks.length; i++) {
+        const preferred = Math.max(2, Math.min(TARGET_MIX_SIZE - 2, Math.round(2 + (i + 0.5) * recStep)));
+        let placed = tryPlaceSlot(preferred, 'recurrent', recurrentTracks[i]);
+        if (!placed) {
+          for (let offset = 1; offset < TARGET_MIX_SIZE && !placed; offset++) {
+            if (preferred + offset < TARGET_MIX_SIZE && tryPlaceSlot(preferred + offset, 'recurrent', recurrentTracks[i])) {
+              placed = true;
+            } else if (preferred - offset >= 1 && tryPlaceSlot(preferred - offset, 'recurrent', recurrentTracks[i])) {
+              placed = true;
+            }
+          }
+        }
+        if (placed) rI++;
       }
-    }
-    while (rI < recurrentTracks.length) {
-      const emptyPos = mixSlots.findIndex(s => s === null);
-      if (emptyPos === -1) break;
-      tryPlaceSlot(emptyPos, 'recurrent', recurrentTracks[rI++]);
     }
 
     // Fill remaining slots with top scored fresh discoveries
@@ -2664,16 +2803,17 @@ async function generateDailyMixesInternal(userId: number, today: string): Promis
       extraPool.push({ type, track: cand });
     };
 
+    const extraNewCap = Math.max(24, TARGET_FRESH_COUNT + 6);
     for (const { item } of scoredList) {
-      if (extraPool.length >= 20) break;
+      if (extraPool.length >= extraNewCap) break;
       pushExtra('new', item.track);
     }
     for (const rec of recurrentPool) {
-      if (extraPool.length >= 25) break;
+      if (extraPool.length >= extraNewCap + 6) break;
       pushExtra('recurrent', rec);
     }
     for (const ut of eligibleUserTracks) {
-      if (extraPool.length >= 35) break;
+      if (extraPool.length >= extraNewCap + 16) break;
       pushExtra('familiar', ut);
     }
 
@@ -2688,8 +2828,9 @@ async function generateDailyMixesInternal(userId: number, today: string): Promis
     }
 
     const remainingExtra = extraPool.slice(eI);
-    const reserveNew = remainingExtra.filter(e => e.type === 'new').slice(0, 10);
-    const reserveFallback = remainingExtra.filter(e => e.type !== 'new').slice(0, 5);
+    const reserveNewCount = Math.min(18, Math.max(10, Math.ceil(TARGET_FRESH_COUNT * 0.45)));
+    const reserveNew = remainingExtra.filter(e => e.type === 'new').slice(0, reserveNewCount);
+    const reserveFallback = remainingExtra.filter(e => e.type !== 'new').slice(0, 6);
     const reserveTracks: SpotifyTrack[] = [...reserveNew, ...reserveFallback]
       .map(e => ({
         id: e.track.spotify_id || e.track.id || `res_${Math.abs(hashCode(normalizeTrackKey(e.track.artist, e.track.title)))}`,

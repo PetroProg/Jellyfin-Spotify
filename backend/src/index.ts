@@ -73,6 +73,12 @@ import {
 } from './lastfm';
 import { startNightlyScheduler, getNightlySchedulerStatus, updateNightlySchedule } from './nightlyScheduler';
 import { recordListeningEvent, getListeningReportData, resetListeningStatsVisual } from './listeningStats';
+import {
+  registerTasteRatingHooks,
+  recomputeAllUsersTasteRatings,
+  scheduleUserRatingRefresh,
+  getAdminTasteRatingsSummary
+} from './tasteRating';
 import { getOrGenerateJwtSecret } from './authSecret';
 import { resolveAndSavePlaylistCover, initPlaylistCoversBackfill } from './playlistCover';
 import {
@@ -1591,6 +1597,7 @@ server.post('/api/daily-mixes/:id/save', { preHandler: [(server as any).authenti
   }
   try {
     const result = saveDailyMixAsPlaylist(req.user.id, mixId);
+    scheduleUserRatingRefresh(req.user.id);
     return result;
   } catch (err: any) {
     return reply.status(400).send({ error: err.message || 'Ошибка сохранения плейлиста' });
@@ -1743,6 +1750,7 @@ server.post('/api/playlists/:id/restore', { preHandler: [(server as any).authent
     req.user.id
   );
   invalidateUserRecCache(req.user.id);
+  scheduleUserRatingRefresh(req.user.id);
   broadcastToUser(req.user.id, { type: 'PLAYLISTS_UPDATED' });
 
   const restored = db.prepare('SELECT * FROM playlists WHERE id = ?').get(playlistId);
@@ -2098,6 +2106,7 @@ server.delete('/api/playlists/:id', { preHandler: [(server as any).authenticate]
   })();
 
   invalidateUserRecCache(req.user.id);
+  scheduleUserRatingRefresh(req.user.id);
   broadcastToUser(req.user.id, { type: 'PLAYLISTS_UPDATED' });
   const expiry = computeTrashExpiry(deletedAt);
   return {
@@ -2146,6 +2155,7 @@ server.delete('/api/playlists/:id/tracks/:trackId', { preHandler: [(server as an
   }
 
   invalidateUserRecCache(req.user.id);
+  scheduleUserRatingRefresh(req.user.id);
   return { success: true };
 });
 
@@ -2182,6 +2192,7 @@ server.post('/api/playlists/:id/tracks', { preHandler: [(server as any).authenti
   `).run(playlistId, trackId, nextPos);
 
   invalidateUserRecCache(req.user.id);
+  scheduleUserRatingRefresh(req.user.id);
   return { success: true };
 });
 
@@ -3330,6 +3341,7 @@ server.post('/api/likes/:trackId', { preHandler: [(server as any).authenticate] 
     track: trackRow || null,
   });
 
+  scheduleUserRatingRefresh(req.user.id);
   return { liked: newLikedState };
 });
 
@@ -3454,6 +3466,7 @@ server.post('/api/blacklist', { preHandler: [(server as any).authenticate] }, as
 
   invalidateUserBlacklistCache(req.user.id);
   invalidateUserRecCache(req.user.id);
+  scheduleUserRatingRefresh(req.user.id);
   return { success: true, removedCount: targetTrackIds.length };
 });
 
@@ -3461,6 +3474,7 @@ server.delete('/api/blacklist/:id', { preHandler: [(server as any).authenticate]
   db.prepare('DELETE FROM blacklist WHERE id = ? AND user_id = ?').run(req.params.id, req.user.id);
   invalidateUserBlacklistCache(req.user.id);
   invalidateUserRecCache(req.user.id);
+  scheduleUserRatingRefresh(req.user.id);
   return { success: true };
 });
 
@@ -3680,6 +3694,19 @@ server.post('/api/admin/listening-stats/clear', { preHandler: [(server as any).a
   return { success: true, report };
 });
 
+server.get('/api/admin/taste-ratings', { preHandler: [(server as any).authenticate] }, async (req: any, reply: any) => {
+  if (!isAdmin(req)) {
+    return reply.status(403).send({ error: 'Доступ разрешен только администратору' });
+  }
+  const limitCheck = consumeRateLimit('admin_taste_ratings:' + req.user.id, 30, 60000);
+  if (limitCheck.blocked) {
+    return reply.status(429).send({ error: `Слишком много запросов. Подождите ${limitCheck.retryAfterSec || 60} сек.` });
+  }
+
+  const users = getAdminTasteRatingsSummary();
+  return { users };
+});
+
 // SPA Fallback for React PWA routing with in-memory RAM caching
 let cachedIndexHtml: Buffer | null = null;
 let cachedIndexMtime = 0;
@@ -3716,6 +3743,13 @@ server.listen({ port: PORT, host: '0.0.0.0' }, async (err, address) => {
     process.exit(1);
   }
   console.log(`[Jellyfin-Spotify] Server running at ${address}`);
+  // Connect listeningStats events to tasteRating engine & warm initial genre/artist ratings
+  try {
+    registerTasteRatingHooks();
+    recomputeAllUsersTasteRatings();
+  } catch (err: any) {
+    console.warn('[TasteRating Startup Warning]:', err?.message || err);
+  }
   // Purge any trashed playlists older than 7 days
   try { purgeExpiredTrashedPlaylists(); } catch (_) {}
   // Automatically resume any downloads that were interrupted

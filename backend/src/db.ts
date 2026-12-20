@@ -161,6 +161,46 @@ db.exec(`
     payload TEXT NOT NULL,
     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
   );
+
+  CREATE TABLE IF NOT EXISTS user_genre_ratings (
+    user_id INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    genre_key TEXT NOT NULL,
+    rating REAL NOT NULL DEFAULT 0,
+    play_score REAL NOT NULL DEFAULT 0,
+    top_play_bonus REAL NOT NULL DEFAULT 0,
+    playlist_score REAL NOT NULL DEFAULT 0,
+    penalty_score REAL NOT NULL DEFAULT 0,
+    qualified_plays INTEGER NOT NULL DEFAULT 0,
+    short_skips INTEGER NOT NULL DEFAULT 0,
+    playlist_tracks_count INTEGER NOT NULL DEFAULT 0,
+    liked_tracks_count INTEGER NOT NULL DEFAULT 0,
+    recent_adds_count INTEGER NOT NULL DEFAULT 0,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (user_id, kind, genre_key),
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+  );
+
+  CREATE TABLE IF NOT EXISTS user_artist_ratings (
+    user_id INTEGER NOT NULL,
+    artist_key TEXT NOT NULL,
+    display_name TEXT NOT NULL,
+    category TEXT,
+    rating REAL NOT NULL DEFAULT 0,
+    play_score REAL NOT NULL DEFAULT 0,
+    top_play_bonus REAL NOT NULL DEFAULT 0,
+    playlist_score REAL NOT NULL DEFAULT 0,
+    penalty_score REAL NOT NULL DEFAULT 0,
+    qualified_plays INTEGER NOT NULL DEFAULT 0,
+    short_skips INTEGER NOT NULL DEFAULT 0,
+    playlist_tracks_count INTEGER NOT NULL DEFAULT 0,
+    liked_tracks_count INTEGER NOT NULL DEFAULT 0,
+    recent_adds_count INTEGER NOT NULL DEFAULT 0,
+    is_top_played INTEGER NOT NULL DEFAULT 0,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (user_id, artist_key),
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+  );
 `);
 
 // Safe migrations
@@ -382,6 +422,9 @@ try {
     CREATE INDEX IF NOT EXISTS idx_listening_logs_user_played ON listening_logs(user_id, played_at DESC);
     CREATE INDEX IF NOT EXISTS idx_listening_logs_played_at ON listening_logs(played_at);
     CREATE INDEX IF NOT EXISTS idx_listening_logs_user_track ON listening_logs(user_id, LOWER(track_title), LOWER(track_artist));
+    CREATE INDEX IF NOT EXISTS idx_user_genre_ratings_user_kind_rating ON user_genre_ratings(user_id, kind, rating DESC);
+    CREATE INDEX IF NOT EXISTS idx_user_artist_ratings_user_rating ON user_artist_ratings(user_id, rating DESC);
+    CREATE INDEX IF NOT EXISTS idx_user_artist_ratings_user_cat ON user_artist_ratings(user_id, category, rating DESC);
   `);
 } catch (e: any) {
   console.warn('[DB Index Migration Warning]:', e.message);
