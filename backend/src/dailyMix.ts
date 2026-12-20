@@ -1,7 +1,14 @@
 import fs from 'fs';
 import { db } from './db';
-import { SpotifyTrack, getSpotifyCredentials, getAccessToken, inspectSpotifyApiFailure } from './spotify';
+import { SpotifyTrack, getAccessToken, inspectSpotifyApiFailure } from './spotify';
 import { enqueuePlaylistDownload, cancelPlaylistDownloads, isTrackBlacklistedForUser, isPathInsideMusicDir } from './downloader';
+import {
+  getLastFmApiKey,
+  fetchLastFmSimilarTracks,
+  fetchLastFmSimilarArtists,
+  fetchLastFmArtistTags,
+  pruneStaleLastFmCache
+} from './lastfm';
 
 export interface CategoryConfig {
   key: string;
@@ -11,15 +18,35 @@ export interface CategoryConfig {
   keywords: string[];
 }
 
+export type NoveltyMode = 'familiar' | 'balanced' | 'discovery';
+
+export interface DailyMixPreferences {
+  noveltyMode: NoveltyMode;
+  familiarCount: number; // 2..12
+  sourcePlaylistIds: number[]; // empty = all permanent playlists
+  includeLiked: boolean;
+}
+
+const DAILY_MIX_PREFS_KEY = 'daily_mix_prefs';
+
+const DEFAULT_DAILY_MIX_PREFS: DailyMixPreferences = {
+  noveltyMode: 'balanced',
+  familiarCount: 6,
+  sourcePlaylistIds: [],
+  includeLiked: true
+};
+
 export const CATEGORY_DEFINITIONS: Record<string, CategoryConfig> = {
   phonk: {
     key: 'phonk',
-    title: 'Фонк и Wave',
-    badge: 'PHONK & WAVE',
+    title: 'Фонк и Бразильский Фанк',
+    badge: 'PHONK & FUNK',
     accentColor: 'sapphire',
     keywords: [
-      'phonk', 'drift phonk', 'brazilian phonk', 'aggressive phonk',
-      'chill phonk', 'wave', 'hardwave', 'memphis', 'cowbell', 'фонк', 'jumpstyle'
+      'phonk', 'drift phonk', 'brazilian phonk', 'brazilian funk', 'aggressive phonk',
+      'chill phonk', 'funk carioca', 'funk mandelao', 'funk brasileiro', 'baile funk',
+      'montagem', 'ultrafunk', 'krushclub', 'wave', 'hardwave', 'memphis', 'cowbell',
+      'фонк', 'jumpstyle'
     ]
   },
   electronic: {
@@ -31,8 +58,8 @@ export const CATEGORY_DEFINITIONS: Record<string, CategoryConfig> = {
       'electronic', 'edm', 'house', 'techno', 'trance', 'dubstep',
       'drum and bass', 'dnb', 'jungle', 'synthwave', 'retrowave',
       'hardstyle', 'electro', 'club', 'dance', 'bass', 'breakbeat',
-      'future bass', 'garage', 'rave', 'hyperpop', 'eurodance',
-      'tech house', 'deep house', 'big room', 'электроника', 'рейв', 'хаус', 'техно'
+      'future bass', 'garage', 'rave', 'hyperpop', 'melodic dubstep',
+      'tech house', 'deep house', 'big room', 'electronica', 'электроника', 'рейв', 'хаус', 'техно'
     ]
   },
   rock: {
@@ -60,6 +87,27 @@ export const CATEGORY_DEFINITIONS: Record<string, CategoryConfig> = {
       'rock & roll', 'rockabilly', 'british invasion', 'классический рок', 'русский рок'
     ]
   },
+  retro_pop: {
+    key: 'retro_pop',
+    title: 'Ретро Поп и 80–90е',
+    badge: 'RETRO POP 80s–90s',
+    accentColor: 'peach',
+    keywords: [
+      'eurodisco', 'italo-disco', 'eurodance', 'disco', 'new wave', 'new romantic',
+      '80s', '90s', 'oldies', 'synthpop', 'synth-pop', 'boy band', 'europop',
+      'ретро', 'диско'
+    ]
+  },
+  pop_ru: {
+    key: 'pop_ru',
+    title: 'Русский Поп и Лирика',
+    badge: 'RU POP & LYRICS',
+    accentColor: 'pink',
+    keywords: [
+      'russian pop', 'ukrainian pop', 'estrada', 'русский поп', 'попса',
+      'русская поп-музыка', 'российская поп-музыка'
+    ]
+  },
   hiphop_ru: {
     key: 'hiphop_ru',
     title: 'Русский Рэп и Хип-Хоп',
@@ -85,14 +133,14 @@ export const CATEGORY_DEFINITIONS: Record<string, CategoryConfig> = {
   },
   pop: {
     key: 'pop',
-    title: 'Поп и Ретро',
-    badge: 'POP & RETRO',
+    title: 'Современный Поп',
+    badge: 'MODERN POP & R&B',
     accentColor: 'pink',
     keywords: [
-      'pop', 'dance pop', 'synth-pop', 'synthpop', 'electropop', 'teen pop', 'k-pop',
-      'j-pop', 'europop', 'estrada', 'r&b', 'rnb', 'r&b/soul', 'soul', 'neo soul',
-      'funk', 'disco', 'contemporary r&b', 'art pop', 'latin pop',
-      'new wave', 'new romantic', '80s', 'russian pop', 'поп', 'соул'
+      'pop', 'dance pop', 'electropop', 'teen pop', 'k-pop',
+      'j-pop', 'r&b', 'rnb', 'r&b/soul', 'soul', 'neo soul',
+      'funk', 'contemporary r&b', 'art pop', 'latin pop',
+      'alt-pop', 'indie pop', 'поп', 'соул'
     ]
   },
   chill: {
@@ -109,8 +157,8 @@ export const CATEGORY_DEFINITIONS: Record<string, CategoryConfig> = {
 };
 
 /**
- * Curated anchor sets to disambiguate Modern Rock / Alt-Metal / Metalcore vs Classic / Arena / Soft Rock
- * when external APIs return generic tags like "Rock" or "Hard Rock".
+ * Curated anchor sets to disambiguate Modern Rock vs Classic Rock vs Retro 80s/90s Pop
+ * when external APIs return generic tags like "Rock" or "Pop".
  */
 const MODERN_ROCK_ANCHORS = new Set<string>([
   'starset', 'skillet', 'bad omens', 'bring me the horizon', 'motionless in white',
@@ -135,14 +183,15 @@ const MODERN_ROCK_ANCHORS = new Set<string>([
   'paramore', 'sum 41', 'the offspring', 'rise against', 'billy talent', 'silverstein',
   'underneath', 'blessthefall', 'of mice & men', 'atreyu', 'killswitch engage',
   'parkway drive', 'while she sleeps', 'bury tomorrow', 'polaris', 'currents',
-  'erra', 'northlane', 'landmvrks', 'wage war', 'zero 9:36', 'poorstacy',
-  'grandson', ' Barns Courtney', 'royal blood', 'highly suspect', 'cleopatrick',
-  'badflower', 'dead poet society', 'yonaka', 'pvrIS', 'new years day', 'in this moment',
+  'erra', 'northlane', 'landmvrks', 'zero 9:36', 'poorstacy',
+  'grandson', 'barns courtney', 'royal blood', 'highly suspect', 'cleopatrick',
+  'badflower', 'dead poet society', 'yonaka', 'pvris', 'new years day', 'in this moment',
   'lacuna coil', 'epica', 'delain', 'beast in black', 'battle beast', 'sabaton',
   'powerwolf', 'alestorm', 'wind rose', 'daughtry', 'nickelback', 'hinder',
   'default', 'saliva', 'trapt', 'puddle of mudd', 'chevelle', 'flyleaf',
   'sick puppies', 'adelitas way', 'pop evil', 'devour the day', 'saint asonia',
-  'starbenders', 'self deception', 'dead by april', 'amaranthe', 'smash into pieces'
+  'starbenders', 'self deception', 'dead by april', 'enmy', 'hollow front',
+  'cold kingdom', 'oceans divide', 'bridge to grace', 'limp bizkit'
 ].map(s => s.toLowerCase().trim()));
 
 const CLASSIC_ROCK_ANCHORS = new Set<string>([
@@ -157,7 +206,7 @@ const CLASSIC_ROCK_ANCHORS = new Set<string>([
   'eagles', 'fleetwood mac', 'heart', 'boston', 'chicago', 'supertramp',
   'genesis', 'phil collins', 'billy idol', 'billy joel', 'bruce springsteen',
   'tom petty', 'u2', 'r.e.m.', 'oasis', 'blur', 'the verve', 'the cranberries',
-  'roxette', 'richard marx', 'bonnie tyler', 'chris rea', 'status quo',
+  'richard marx', 'bonnie tyler', 'chris rea', 'status quo',
   'rainbow', 'uriah heep', 'nazareth', 'golden earring', 'slade', 'sweet',
   'smokie', 'shocking blue', 'the mamas & the papas', 'steppenwolf', 'the doors',
   'jimi hendrix', 'cream', 'eric clapton', 'santana', 'lynyrd skynyrd',
@@ -166,12 +215,12 @@ const CLASSIC_ROCK_ANCHORS = new Set<string>([
   'midnight oil', 'men at work', 'crowded house', 'john lennon', 'paul mccartney',
   'george harrison', 'ozzy osbourne', 'dio', 'accept', 'helloween', 'saxon',
   'motorhead', 'motörhead', 'thin lizzy', 'ufo', 'bad company', 'free',
-  'grand funk railroad', 'bobby hebb', 'the who', 'the kinks', 'yardbirds',
+  'grand funk railroad', 'the who', 'the kinks', 'yardbirds',
   'yes', 'emerson, lake & palmer', 'jethro tull', 'king crimson', 'rush',
   'marillion', 'alan parsons project', 'electric light orchestra', 'elo',
-  'supertramp', '10cc', 'the moody blues', 'procol harum', 't. rex',
+  '10cc', 'the moody blues', 'procol harum', 't. rex',
   'david bowie', 'iggy pop', 'lou reed', 'velvet underground', 'ramones',
-  'the clash', 'sex pistols', 'bobby mcferrin', 'sting', 'peter gabriel',
+  'the clash', 'sex pistols', 'sting', 'peter gabriel',
   'mike oldfield', 'gary moore', 'jeff beck', 'rory gallagher', 'stevie ray vaughan',
   'bb king', 'b.b. king', 'johnny cash', 'bob dylan', 'neil young',
   'simon & garfunkel', 'cat stevens', 'don mclean', 'america', 'bread',
@@ -181,8 +230,24 @@ const CLASSIC_ROCK_ANCHORS = new Set<string>([
   'bad english', 'night ranger', 'survivor', 'loverboy', 'starship',
   'jefferson airplane', 'jefferson starship', 'the doobie brothers',
   'steve miller band', 'bob seger', 'john mellencamp', 'huey lewis & the news',
-  'the cars', 'pretenders', 'the bangles', 'the go-go\'s', 'cyndi lauper',
-  'kim wilde', 'nena', 'opus', '3 doors down', 'the calling'
+  'the cars', 'pretenders', 'the bangles', 'the go-go\'s', 'opus', '3 doors down', 'the calling'
+].map(s => s.toLowerCase().trim()));
+
+const RETRO_POP_ANCHORS = new Set<string>([
+  'bad boys blue', 'modern talking', 'c.c. catch', 'cc catch', 'sandra', 'alphaville',
+  'a-ha', 'backstreet boys', '*nsync', 'nsync', 'ace of base', 'abba', 'boney m.', 'boney m',
+  'michael jackson', 'madonna', 'whitney houston', 'george michael', 'wham!',
+  'pet shop boys', 'eurythmics', 'duran duran', 'culture club', 'rick astley',
+  'laura branigan', 'kim wilde', 'kylie minogue', 'dr. alban', 'haddaway', 'snap!',
+  '2 unlimited', 'scooter', 'vengaboys', 'aqua', 'spice girls', 'britney spears',
+  'cher', 'celine dion', 'mariah carey', 'shania twain', 'savage garden',
+  'robbie williams', 'blue', 'westlife', 'five', 'take that', 'la bouche',
+  'mr. president', 'corona', 'eiffel 65', 'atb', 'gigi d\'agostino', 'alice deejay',
+  'daddy dj', 'o-zone', 'roxette', 'cyndi lauper', 'nena', 'fancy', 'joy', 'silent circle',
+  'sabrina', 'savage', 'ken laszlo', 'ottawan', 'erasure', 'camouflage', 'omd',
+  'bobby hebb', 'bobby mcferrin', 'bee gees', 'earth, wind & fire', 'kool & the gang',
+  'village people', 'donna summer', 'gloria gaynor', 'lipps inc.', 't.a.t.u.', 'mirami',
+  'руки вверх', 'ласковый май', 'мираж', 'комбинация', 'дискотека авария'
 ].map(s => s.toLowerCase().trim()));
 
 interface ArtistMetadataRecord {
@@ -195,6 +260,20 @@ interface ArtistMetadataRecord {
   cover_url: string | null;
 }
 
+interface CandidateTrack extends SpotifyTrack {
+  rank?: number;
+}
+
+interface ScoredDiscoveryCandidate {
+  track: CandidateTrack;
+  primaryArtist: string;
+  trackKey: string;
+  score: number;
+  sources: Set<string>;
+  seedHits: number;
+  categoryVerified: boolean;
+}
+
 const generationInProgress = new Map<number, Promise<any[]>>();
 
 const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
@@ -203,11 +282,37 @@ export function hasCyrillic(text: string): boolean {
   return /[а-яёіїєґ]/i.test(text || '');
 }
 
+function normalizeArtistNameStrict(name: string): string {
+  return (name || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-zа-яёіїєґ0-9]/gi, '');
+}
+
+function stripLeadingThe(name: string): string {
+  return (name || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/^the\s+/i, '')
+    .replace(/[^a-zа-яёіїєґ0-9]/gi, '');
+}
+
+/**
+ * Strict artist name matcher: eliminates false prefix matches (e.g., "Alter." -> "Alter Bridge", "AK" -> "Akmal'").
+ */
 export function isNameMatch(candidateName: string, targetName: string): boolean {
-  const normCand = (candidateName || '').toLowerCase().replace(/[^a-zа-яё0-9]/gi, '');
-  const normTarget = (targetName || '').toLowerCase().replace(/[^a-zа-яё0-9]/gi, '');
+  const normCand = normalizeArtistNameStrict(candidateName);
+  const normTarget = normalizeArtistNameStrict(targetName);
   if (!normCand || !normTarget) return false;
-  return normCand === normTarget || normCand.startsWith(normTarget) || normTarget.startsWith(normCand);
+  if (normCand === normTarget) return true;
+
+  const noTheCand = stripLeadingThe(candidateName);
+  const noTheTarget = stripLeadingThe(targetName);
+  if (noTheCand && noTheCand === noTheTarget) return true;
+
+  return false;
 }
 
 export function extractPrimaryArtist(artistStr: string): string {
@@ -220,11 +325,13 @@ export function extractPrimaryArtist(artistStr: string): string {
 }
 
 export function normalizeTrackKey(artist: string, title: string): string {
-  const cleanArtist = extractPrimaryArtist(artist).toLowerCase().replace(/[^a-zа-яё0-9]/gi, '');
+  const cleanArtist = normalizeArtistNameStrict(extractPrimaryArtist(artist));
   const cleanTitle = (title || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase()
     .replace(/\(.*?\)|\[.*?\]/g, '')
-    .replace(/[^a-zа-яё0-9]/gi, '');
+    .replace(/[^a-zа-яёіїєґ0-9]/gi, '');
   return `${cleanArtist}:::${cleanTitle}`;
 }
 
@@ -238,16 +345,105 @@ async function fetchWithTimeout(url: string, options: RequestInit = {}, timeoutM
   }
 }
 
-// Note: Spotify client credentials token is unified in spotify.ts (getAccessToken) with in-flight deduplication
+// ----------------- USER PREFERENCES -----------------
 
-/**
- * Checks if an artist is Russian / CIS music based on Cyrillic text, genres, or related artists.
- */
+function sanitizeDailyMixPreferences(raw: any, userId?: number): DailyMixPreferences {
+  const modeRaw = raw?.noveltyMode;
+  const noveltyMode: NoveltyMode =
+    modeRaw === 'familiar' || modeRaw === 'balanced' || modeRaw === 'discovery'
+      ? modeRaw
+      : DEFAULT_DAILY_MIX_PREFS.noveltyMode;
+
+  const defaultFamiliarForMode =
+    noveltyMode === 'familiar' ? 9 : noveltyMode === 'discovery' ? 3 : 6;
+
+  const famNum = Number(raw?.familiarCount);
+  const familiarCount = Number.isFinite(famNum)
+    ? Math.max(2, Math.min(12, Math.round(famNum)))
+    : defaultFamiliarForMode;
+
+  let sourcePlaylistIds: number[] = [];
+  if (Array.isArray(raw?.sourcePlaylistIds)) {
+    const unique = new Set<number>();
+    for (const id of raw.sourcePlaylistIds) {
+      const n = Number(id);
+      if (Number.isInteger(n) && n > 0) unique.add(n);
+    }
+    sourcePlaylistIds = Array.from(unique).slice(0, 100);
+  }
+
+  // Filter sourcePlaylistIds to actual non-deleted permanent playlists owned by this user
+  if (userId && sourcePlaylistIds.length > 0) {
+    try {
+      const placeholders = sourcePlaylistIds.map(() => '?').join(',');
+      const validRows = db.prepare(`
+        SELECT id FROM playlists
+        WHERE user_id = ? AND COALESCE(is_daily_mix, 0) = 0 AND deleted_at IS NULL
+          AND id IN (${placeholders})
+      `).all(userId, ...sourcePlaylistIds) as { id: number }[];
+      sourcePlaylistIds = validRows.map(r => r.id);
+    } catch (_) {}
+  }
+
+  const includeLiked = raw?.includeLiked === undefined ? true : Boolean(raw.includeLiked);
+
+  return {
+    noveltyMode,
+    familiarCount,
+    sourcePlaylistIds,
+    includeLiked
+  };
+}
+
+export function getDailyMixPreferences(userId: number): DailyMixPreferences {
+  try {
+    const row = db
+      .prepare('SELECT value FROM user_settings WHERE user_id = ? AND key = ?')
+      .get(userId, DAILY_MIX_PREFS_KEY) as { value?: string } | undefined;
+    if (row?.value) {
+      return sanitizeDailyMixPreferences(JSON.parse(row.value), userId);
+    }
+  } catch (_) {}
+  return { ...DEFAULT_DAILY_MIX_PREFS };
+}
+
+export function updateDailyMixPreferences(
+  userId: number,
+  patch: Partial<DailyMixPreferences>
+): DailyMixPreferences {
+  const current = getDailyMixPreferences(userId);
+  const mergedInput: Partial<DailyMixPreferences> = {
+    ...current,
+    ...patch
+  };
+
+  // If user switched noveltyMode without explicitly passing familiarCount, sync familiarCount to preset
+  if (patch.noveltyMode !== undefined && patch.familiarCount === undefined) {
+    mergedInput.familiarCount =
+      patch.noveltyMode === 'familiar' ? 9 : patch.noveltyMode === 'discovery' ? 3 : 6;
+  }
+
+  const sanitized = sanitizeDailyMixPreferences(mergedInput, userId);
+
+  db.prepare(`
+    INSERT INTO user_settings (user_id, key, value, updated_at)
+    VALUES (?, ?, ?, CURRENT_TIMESTAMP)
+    ON CONFLICT(user_id, key) DO UPDATE SET
+      value = excluded.value,
+      updated_at = CURRENT_TIMESTAMP
+  `).run(userId, DAILY_MIX_PREFS_KEY, JSON.stringify(sanitized));
+
+  return sanitized;
+}
+
+// ----------------- CLASSIFICATION -----------------
+
 export function classifyArtistByAnchors(artistName: string): string | null {
   const cleanArtist = extractPrimaryArtist(artistName).toLowerCase().trim();
   if (!cleanArtist) return null;
   if (MODERN_ROCK_ANCHORS.has(cleanArtist)) return 'rock';
   if (CLASSIC_ROCK_ANCHORS.has(cleanArtist)) return 'classic_rock';
+  if (RETRO_POP_ANCHORS.has(cleanArtist)) return 'retro_pop';
   return null;
 }
 
@@ -260,8 +456,17 @@ export function isCisArtist(
   if (hasCyrillic(artistName)) return true;
   if (sampleTitle && hasCyrillic(sampleTitle)) return true;
   if (genres.some(g => /russian|ukrainian|kazakh|belarusian/i.test(g))) return true;
-  if (relatedNames.some(name => hasCyrillic(name))) return true;
+  let cyrRel = 0;
+  for (const name of relatedNames) {
+    if (hasCyrillic(name)) cyrRel++;
+    if (cyrRel >= 2) return true;
+  }
   return false;
+}
+
+function isPhonkTrackHint(title?: string | null): boolean {
+  if (!title) return false;
+  return /\b(phonk|montagem|ultrafunk|sigilfunk|brazilian\s*funk|krushfunk|automotivo|jumpstyle)\b/i.test(title);
 }
 
 /**
@@ -287,68 +492,59 @@ export function classifyGenresToCategory(
     joined.includes('kazakh') ||
     joined.includes('belarusian');
 
-  // 0. Check direct anchor membership or strong related_artists graph overlap for Modern vs Classic Rock
-  if (MODERN_ROCK_ANCHORS.has(cleanArtist)) {
-    return 'rock';
-  }
-  if (CLASSIC_ROCK_ANCHORS.has(cleanArtist)) {
-    return 'classic_rock';
-  }
+  // 0. Direct anchor membership
+  if (MODERN_ROCK_ANCHORS.has(cleanArtist)) return 'rock';
+  if (CLASSIC_ROCK_ANCHORS.has(cleanArtist)) return 'classic_rock';
+  if (RETRO_POP_ANCHORS.has(cleanArtist)) return 'retro_pop';
 
   let modernRockRelCount = 0;
   let classicRockRelCount = 0;
+  let retroPopRelCount = 0;
   for (const rName of relLower) {
     if (MODERN_ROCK_ANCHORS.has(rName)) modernRockRelCount++;
     if (CLASSIC_ROCK_ANCHORS.has(rName)) classicRockRelCount++;
+    if (RETRO_POP_ANCHORS.has(rName)) retroPopRelCount++;
   }
 
-  // Only use related rock anchor counts if the artist is not an obvious pure pop or hip-hop act
   const hasRockGenre = gList.some(g => /rock|metal|alternative|grunge|punk/i.test(g));
-  const hasPurePopGenre = gList.some(g => /^(pop|dance pop|teen pop|boy band|k-pop|r&b|disco|synthpop|synth-pop)$/i.test(g)) && !hasRockGenre;
+  const hasPurePopGenre = gList.some(g => /^(pop|dance pop|teen pop|boy band|k-pop|r&b|disco|synthpop|synth-pop|eurodance|eurodisco)$/i.test(g)) && !hasRockGenre;
   const hasPureHipHop = gList.some(g => /^(hip hop|hip-hop|rap|trap|drill)$/i.test(g)) && !hasRockGenre;
 
   if (!hasPurePopGenre && !hasPureHipHop) {
-    if (modernRockRelCount >= 2 && modernRockRelCount >= classicRockRelCount) {
-      return 'rock';
-    }
-    if (classicRockRelCount >= 2 && classicRockRelCount > modernRockRelCount) {
-      return 'classic_rock';
-    }
+    if (modernRockRelCount >= 2 && modernRockRelCount >= classicRockRelCount) return 'rock';
+    if (classicRockRelCount >= 2 && classicRockRelCount > modernRockRelCount) return 'classic_rock';
   }
 
-  // 1. Phonk first (distinct subgenre, also check sample track title for "funk"/"montagem"/"slowed")
+  if (retroPopRelCount >= 2 && !hasRockGenre && !hasPureHipHop) {
+    return 'retro_pop';
+  }
+
+  // 1. Phonk & Brazilian Funk first
   if (
     CATEGORY_DEFINITIONS.phonk.keywords.some(kw => joined.includes(kw)) ||
-    /\b(phonk|montagem|jumpstyle)\b/i.test(sampleTitle || '')
+    isPhonkTrackHint(sampleTitle)
   ) {
     return 'phonk';
   }
 
-  // 2. Check specific Classic Rock vs Modern Rock genre tags
+  // 2. Classic Rock vs Modern Rock
   const hasClassicRockTag = CATEGORY_DEFINITIONS.classic_rock.keywords.some(kw =>
     gList.some(g => g === kw || g.includes(kw))
   );
-
-  // Exclude non-rock "alternative" tags like "alternative folk", "alternative r&b", "alternative country"
   const isNonRockAlternative = gList.some(g =>
     /alternative (folk|r&b|country|hip-hop|rap|pop)/i.test(g)
   );
-
   const hasModernRockTag = CATEGORY_DEFINITIONS.rock.keywords.some(kw =>
     gList.some(g => g === kw || g.includes(kw))
   ) || (!isNonRockAlternative && gList.some(g => g === 'rock' || g === 'metal' || g === 'alternative'));
 
-  // 3. Hip-Hop / Rap / Trap (including iTunes "hip-hop/rap")
+  // 3. Hip-Hop / Rap / Trap
   const hiphopKws = [
     'hip hop', 'hip-hop', 'hip-hop/rap', 'rap', 'trap', 'drill', 'grime', 'boom bap',
     'cloud rap', 'rage', 'melodic rap', 'gangsta rap', 'рэп', 'хип-хоп', 'трэп'
   ];
   const hasHipHopGenre = gList.some(g =>
-    hiphopKws.some(kw =>
-      g === kw ||
-      g.split(/[\s/]+/).includes(kw) ||
-      g.includes(kw)
-    )
+    hiphopKws.some(kw => g === kw || g.split(/[\s/]+/).includes(kw) || g.includes(kw))
   );
 
   // 4. Electronic / Dance / EDM
@@ -356,21 +552,23 @@ export function classifyGenresToCategory(
     gList.some(g => g === kw || g.includes(kw))
   );
 
-  // Resolve Rock vs Classic Rock using related graph tie-breaker
+  // 5. Retro Pop tags
+  const hasRetroPopTag = CATEGORY_DEFINITIONS.retro_pop.keywords.some(kw =>
+    gList.some(g => g === kw || g.includes(kw))
+  );
+
+  // 6. Pop tags
+  const hasPopGenre = CATEGORY_DEFINITIONS.pop.keywords.some(kw =>
+    gList.some(g => g === kw || g.includes(kw))
+  );
+
   if (hasClassicRockTag && modernRockRelCount === 0) {
     return 'classic_rock';
   }
 
   if (hasModernRockTag) {
-    // If related artists lean Classic Rock (e.g. Journey, Foreigner, Scorpions), classify as classic_rock
-    if (classicRockRelCount >= 1 && modernRockRelCount === 0) {
-      return 'classic_rock';
-    }
-    if (modernRockRelCount >= 1) {
-      return 'rock';
-    }
-    // If artist has both Electronic/Hip-Hop AND generic "rock" from iTunes without rock related artists,
-    // check whether Electronic or Hip-Hop is primary (e.g. French rap or EDM with one rock collab)
+    if (classicRockRelCount >= 1 && modernRockRelCount === 0) return 'classic_rock';
+    if (modernRockRelCount >= 1) return 'rock';
     if ((hasHipHopGenre || hasElectronicGenre) && gList[0] !== 'rock' && gList[0] !== 'hard rock' && gList[0] !== 'metal') {
       if (hasHipHopGenre) return isRu ? 'hiphop_ru' : 'hiphop_intl';
       if (hasElectronicGenre) return 'electronic';
@@ -378,29 +576,42 @@ export function classifyGenresToCategory(
     return 'rock';
   }
 
+  // For CIS artists whose primary genre is Pop (e.g. JONY, Akmal', Dabro, МОТ, ANNA ASTI) -> pop_ru instead of hiphop_ru
+  if (isRu) {
+    const hasRuPopTag = CATEGORY_DEFINITIONS.pop_ru.keywords.some(kw => gList.some(g => g === kw || g.includes(kw)));
+    const primaryIsPop = gList[0] === 'pop' || gList[0] === 'russian pop' || gList[0] === 'dance pop';
+    if (hasRuPopTag || (primaryIsPop && !gList.some(g => /russian rap|russian hip hop|russian trap|russian drill/i.test(g)))) {
+      return 'pop_ru';
+    }
+  }
+
   if (hasHipHopGenre) {
     return isRu ? 'hiphop_ru' : 'hiphop_intl';
+  }
+
+  if (hasRetroPopTag) {
+    return 'retro_pop';
   }
 
   if (hasElectronicGenre) {
     return 'electronic';
   }
 
-  // 5. Pop / Retro / R&B / Disco / 80s
-  if (CATEGORY_DEFINITIONS.pop.keywords.some(kw => gList.some(g => g === kw || g.includes(kw)))) {
-    return 'pop';
+  if (hasPopGenre) {
+    if (retroPopRelCount >= 1) return 'retro_pop';
+    return isRu ? 'pop_ru' : 'pop';
   }
 
-  // 6. Chill / Lo-Fi / Acoustic
   if (CATEGORY_DEFINITIONS.chill.keywords.some(kw => gList.some(g => g === kw || g.includes(kw)))) {
     return 'chill';
   }
 
-  return isRu ? 'hiphop_ru' : 'pop';
+  return isRu ? 'pop_ru' : 'pop';
 }
 
 /**
  * Resolves and caches artist metadata (genres, category, Deezer ID, related artists, cover).
+ * Uses strict name matching and enriches missing genres via Last.fm tags when configured.
  */
 export async function resolveArtistMetadata(artistName: string, sampleTrackTitle?: string): Promise<ArtistMetadataRecord> {
   const primary = extractPrimaryArtist(artistName);
@@ -410,11 +621,23 @@ export async function resolveArtistMetadata(artistName: string, sampleTrackTitle
     const cached: any = db.prepare('SELECT * FROM artist_metadata WHERE artist_name = ?').get(key);
     if (cached && cached.category && cached.deezer_id) {
       const rels = JSON.parse(cached.related_artists || '[]');
-      const cachedGenres = JSON.parse(cached.genres || '[]');
+      let cachedGenres: string[] = JSON.parse(cached.genres || '[]');
+
+      // Backfill empty genres via Last.fm tags if API key is available
+      if (cachedGenres.length === 0 && getLastFmApiKey()) {
+        const lfmTags = await fetchLastFmArtistTags(primary);
+        if (lfmTags.length > 0) {
+          cachedGenres = lfmTags;
+          try {
+            db.prepare('UPDATE artist_metadata SET genres = ?, updated_at = CURRENT_TIMESTAMP WHERE artist_name = ?')
+              .run(JSON.stringify(cachedGenres), key);
+          } catch (_) {}
+        }
+      }
+
       if (rels.length > 0) {
         const relNames = rels.map((r: any) => r.name || '');
         const isRu = isCisArtist(primary, sampleTrackTitle, cachedGenres, relNames);
-        // Re-evaluate category dynamically using current graph + anchor rules so stale categories never persist
         const freshCategory = classifyGenresToCategory(cachedGenres, primary, sampleTrackTitle, isRu, relNames) || cached.category;
         if (freshCategory !== cached.category) {
           try {
@@ -441,19 +664,17 @@ export async function resolveArtistMetadata(artistName: string, sampleTrackTitle
   let coverUrl: string | null = null;
   const relatedArtists: { name: string; deezer_id?: number; cover_url?: string }[] = [];
 
-  // Slight throttle to protect against Deezer API rate-limits
-  await delay(60);
+  await delay(50);
 
-  // 1. iTunes search: search for musicArtist entity first, song fallback second
+  // 1. iTunes search (strict artist match)
   try {
     const itArtistRes = await fetchWithTimeout(
-      `https://itunes.apple.com/search?term=${encodeURIComponent(primary)}&entity=musicArtist&limit=3`
+      `https://itunes.apple.com/search?term=${encodeURIComponent(primary)}&entity=musicArtist&limit=5`
     );
     if (itArtistRes.ok) {
       const data: any = await itArtistRes.json();
       for (const item of data.results || []) {
-        const itemArtist = extractPrimaryArtist(item.artistName || '').toLowerCase();
-        if (itemArtist === key || itemArtist.includes(key) || key.includes(itemArtist)) {
+        if (isNameMatch(item.artistName || '', primary)) {
           if (item.primaryGenreName && item.primaryGenreName !== 'Music') {
             const g = String(item.primaryGenreName).toLowerCase();
             if (!genres.includes(g)) genres.push(g);
@@ -466,13 +687,12 @@ export async function resolveArtistMetadata(artistName: string, sampleTrackTitle
   if (genres.length === 0) {
     try {
       const itSongRes = await fetchWithTimeout(
-        `https://itunes.apple.com/search?term=${encodeURIComponent(primary)}&entity=song&limit=5`
+        `https://itunes.apple.com/search?term=${encodeURIComponent(primary)}&entity=song&limit=6`
       );
       if (itSongRes.ok) {
         const data: any = await itSongRes.json();
         for (const item of data.results || []) {
-          const itemArtist = extractPrimaryArtist(item.artistName || '').toLowerCase();
-          if (itemArtist === key || itemArtist.includes(key) || key.includes(itemArtist)) {
+          if (isNameMatch(extractPrimaryArtist(item.artistName || ''), primary)) {
             if (item.primaryGenreName && item.primaryGenreName !== 'Music') {
               const g = String(item.primaryGenreName).toLowerCase();
               if (!genres.includes(g)) genres.push(g);
@@ -483,23 +703,26 @@ export async function resolveArtistMetadata(artistName: string, sampleTrackTitle
     } catch (_) {}
   }
 
-  // 2. Deezer search: sort by nb_fan desc to pick the verified main artist
+  // 2. Deezer search with STRICT exact-name match + nb_fan sorting
   try {
     const dzRes = await fetchWithTimeout(
-      `https://api.deezer.com/search/artist?q=${encodeURIComponent(primary)}&limit=5`
+      `https://api.deezer.com/search/artist?q=${encodeURIComponent(primary)}&limit=10`
     );
     if (dzRes.ok) {
       const dzData: any = await dzRes.json();
       const matching = (dzData.data || []).filter((a: any) => isNameMatch(a.name, primary));
-      const candidates = matching.sort(
-        (a: any, b: any) => (b.nb_fan || 0) - (a.nb_fan || 0)
-      );
+      const candidates = matching.sort((a: any, b: any) => {
+        const exactA = String(a.name || '').toLowerCase().trim() === key ? 1 : 0;
+        const exactB = String(b.name || '').toLowerCase().trim() === key ? 1 : 0;
+        if (exactB !== exactA) return exactB - exactA;
+        return (b.nb_fan || 0) - (a.nb_fan || 0);
+      });
       const best = candidates[0];
       if (best && best.id) {
         deezerId = Number(best.id);
         coverUrl = best.picture_xl || best.picture_big || best.picture_medium || null;
 
-        await delay(50);
+        await delay(40);
         const relRes = await fetchWithTimeout(
           `https://api.deezer.com/artist/${deezerId}/related?limit=20`
         );
@@ -524,7 +747,7 @@ export async function resolveArtistMetadata(artistName: string, sampleTrackTitle
     const token = await getAccessToken();
     if (token) {
       const spRes = await fetchWithTimeout(
-        `https://api.spotify.com/v1/search?type=artist&limit=2&q=${encodeURIComponent(primary)}`,
+        `https://api.spotify.com/v1/search?type=artist&limit=3&q=${encodeURIComponent(primary)}`,
         { headers: { Authorization: `Bearer ${token}` } }
       );
       if (!spRes.ok && spRes.status === 403) {
@@ -532,7 +755,7 @@ export async function resolveArtistMetadata(artistName: string, sampleTrackTitle
       }
       if (spRes.ok) {
         const spData: any = await spRes.json();
-        const spArtist = spData.artists?.items?.[0];
+        const spArtist = (spData.artists?.items || []).find((a: any) => isNameMatch(a.name, primary));
         if (spArtist) {
           spotifyId = spArtist.id || null;
           if (!coverUrl && spArtist.images?.[0]?.url) {
@@ -546,6 +769,14 @@ export async function resolveArtistMetadata(artistName: string, sampleTrackTitle
       }
     }
   } catch (_) {}
+
+  // 4. Last.fm tags fallback when genres are still sparse or empty
+  if (genres.length < 2 && getLastFmApiKey()) {
+    const lfmTags = await fetchLastFmArtistTags(primary);
+    for (const tag of lfmTags) {
+      if (!genres.includes(tag)) genres.push(tag);
+    }
+  }
 
   const relNames = relatedArtists.map(r => r.name);
   const isRu = isCisArtist(primary, sampleTrackTitle, genres, relNames);
@@ -587,75 +818,109 @@ export async function resolveArtistMetadata(artistName: string, sampleTrackTitle
   return record;
 }
 
+// ----------------- TRACK QUALITY & VERSION FILTERING -----------------
+
+const JUNK_VERSION_REGEX = /\b(cover|rock\s*cover|metal\s*cover|acoustic\s*cover|tribute|karaoke|караоке|кавер|remake|instrumental|инструментал|acapella|a\s*cappella|backing\s*track|demo|commentary|interview|skit|voice\s*memo|live\s+(?:at|in|from|on)|unplugged|stripped|acoustic\s*version|mashup|megamix|8d\s*audio|ringtone)\b/i;
+const SLOWED_SPED_REGEX = /\b(slowed|sped\s*up|speed\s*up|nightcore|super\s*slowed|ultra\s*slowed|reverb)\b/i;
+const HOLIDAY_REGEX = /\b(christmas|xmas|jingle\s*bells|silent\s*night|santa\s*claus|winter\s*wonderland|feliz\s*navidad|новогодн|рождеств)\b/i;
+
+function isJunkTrackVersion(
+  title: string,
+  album: string | undefined,
+  durationMs: number | undefined,
+  opts: { allowSlowed: boolean; allowHoliday: boolean; minDurationMs: number; maxDurationMs: number }
+): boolean {
+  const t = title || '';
+  const alb = album || '';
+
+  if (JUNK_VERSION_REGEX.test(t) || JUNK_VERSION_REGEX.test(alb)) {
+    return true;
+  }
+  if (!opts.allowSlowed && (SLOWED_SPED_REGEX.test(t) || SLOWED_SPED_REGEX.test(alb))) {
+    return true;
+  }
+  if (!opts.allowHoliday && (HOLIDAY_REGEX.test(t) || HOLIDAY_REGEX.test(alb))) {
+    return true;
+  }
+  if (typeof durationMs === 'number' && durationMs > 0) {
+    if (durationMs < opts.minDurationMs || durationMs > opts.maxDurationMs) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
- * Fetches top tracks for an artist via Deezer API and iTunes fallback.
+ * Fetches top tracks for an artist via Deezer API (rank-sorted top 15) and strict iTunes fallback.
  */
 async function fetchArtistCandidateTracks(
   artistName: string,
-  deezerId?: number | null
-): Promise<SpotifyTrack[]> {
-  const results: SpotifyTrack[] = [];
+  deezerId?: number | null,
+  maxTracks = 15
+): Promise<CandidateTrack[]> {
+  const results: CandidateTrack[] = [];
 
   try {
     let resolvedDzId = deezerId;
     if (!resolvedDzId) {
       const sRes = await fetchWithTimeout(
-        `https://api.deezer.com/search/artist?q=${encodeURIComponent(artistName)}&limit=5`
+        `https://api.deezer.com/search/artist?q=${encodeURIComponent(artistName)}&limit=8`
       );
       if (sRes.ok) {
         const sData: any = await sRes.json();
         const matching = (sData.data || []).filter((a: any) => isNameMatch(a.name, artistName));
-        const best = matching.sort(
-          (a: any, b: any) => (b.nb_fan || 0) - (a.nb_fan || 0)
-        )[0];
+        const best = matching.sort((a: any, b: any) => (b.nb_fan || 0) - (a.nb_fan || 0))[0];
         resolvedDzId = best?.id;
       }
     }
 
     if (resolvedDzId) {
       const topRes = await fetchWithTimeout(
-        `https://api.deezer.com/artist/${resolvedDzId}/top?limit=50`
+        `https://api.deezer.com/artist/${resolvedDzId}/top?limit=25`
       );
       if (topRes.ok) {
         const topData: any = await topRes.json();
-        for (const item of topData.data || []) {
-          if (!item.title) continue;
+        const items = (topData.data || [])
+          .filter((item: any) => item && item.title)
+          .sort((a: any, b: any) => (Number(b.rank) || 0) - (Number(a.rank) || 0))
+          .slice(0, maxTracks);
+
+        for (const item of items) {
           results.push({
             id: `dz_${item.id}`,
             title: item.title_short || item.title,
             artist: item.artist?.name || artistName,
             album: item.album?.title || '',
             duration_ms: (item.duration || 180) * 1000,
-            cover_url: item.album?.cover_xl || item.album?.cover_big || item.album?.cover_medium || ''
+            cover_url: item.album?.cover_xl || item.album?.cover_big || item.album?.cover_medium || '',
+            rank: Number(item.rank) || 0
           });
         }
       }
     }
   } catch (_) {}
 
-  // Fallback to iTunes if Deezer returned few tracks
-  if (results.length < 5) {
+  // Strict fallback to iTunes only if Deezer returned < 4 tracks
+  if (results.length < 4) {
     try {
       const res = await fetchWithTimeout(
-        `https://itunes.apple.com/search?term=${encodeURIComponent(artistName)}&entity=song&limit=35`
+        `https://itunes.apple.com/search?term=${encodeURIComponent(artistName)}&entity=song&limit=20`
       );
       if (res.ok) {
         const data: any = await res.json();
         for (const item of data.results || []) {
           if (!item.trackName || !item.artistName) continue;
-          const itA = extractPrimaryArtist(item.artistName).toLowerCase();
-          const target = extractPrimaryArtist(artistName).toLowerCase();
-          if (itA !== target && !itA.includes(target) && !target.includes(itA)) {
-            continue;
-          }
+          if (!isNameMatch(extractPrimaryArtist(item.artistName), artistName)) continue;
           results.push({
             id: `it_${item.trackId}`,
             title: item.trackName,
             artist: item.artistName,
             album: item.collectionName || '',
             duration_ms: item.trackTimeMillis || 180000,
-            cover_url: (item.artworkUrl100 || '').replace('100x100bb', '600x600bb')
+            cover_url: (item.artworkUrl100 || '').replace('100x100bb', '600x600bb'),
+            rank: 0
           });
+          if (results.length >= maxTracks) break;
         }
       }
     } catch (_) {}
@@ -665,60 +930,79 @@ async function fetchArtistCandidateTracks(
 }
 
 /**
- * Fallback to curated genre searches to ensure exactly 25 tracks per mix without cross-genre pollution.
+ * Fetches Deezer's curated track-level Artist Radio for a seed artist (high relevance, includes rank & metadata).
  */
-async function fetchGenreFallbackTracks(categoryKey: string): Promise<SpotifyTrack[]> {
-  const results: SpotifyTrack[] = [];
+async function fetchDeezerArtistRadioTracks(deezerId: number, limit = 30): Promise<CandidateTrack[]> {
+  if (!deezerId) return [];
   try {
-    let url = '';
-    if (categoryKey === 'pop') {
-      url = 'https://api.deezer.com/chart/132/tracks?limit=40';
-    } else if (categoryKey === 'rock') {
-      // Modern Rock / Alt-Metal / Post-Grunge search instead of generic 70s/80s Rock chart
-      url = `https://api.deezer.com/search?q=${encodeURIComponent('Breaking Benjamin Three Days Grace Starset')}&limit=40`;
-    } else if (categoryKey === 'classic_rock') {
-      url = 'https://api.deezer.com/chart/152/tracks?limit=40';
-    } else if (categoryKey === 'electronic') {
-      url = 'https://api.deezer.com/chart/113/tracks?limit=40';
-    } else if (categoryKey === 'hiphop_intl') {
-      url = 'https://api.deezer.com/chart/116/tracks?limit=40';
-    } else if (categoryKey === 'hiphop_ru') {
-      url = `https://api.deezer.com/search?q=${encodeURIComponent('рэп русский')}&limit=40`;
-    } else if (categoryKey === 'phonk') {
-      url = `https://api.deezer.com/search?q=${encodeURIComponent('phonk drift')}&limit=40`;
-    } else if (categoryKey === 'chill') {
-      url = `https://api.deezer.com/search?q=${encodeURIComponent('lofi chill')}&limit=40`;
+    const res = await fetchWithTimeout(`https://api.deezer.com/artist/${deezerId}/radio?limit=${limit}`);
+    if (!res.ok) return [];
+    const data: any = await res.json();
+    const out: CandidateTrack[] = [];
+    for (const item of data.data || []) {
+      if (!item?.title || !item?.artist?.name) continue;
+      out.push({
+        id: `dz_${item.id}`,
+        title: item.title_short || item.title,
+        artist: item.artist.name,
+        album: item.album?.title || '',
+        duration_ms: (item.duration || 180) * 1000,
+        cover_url: item.album?.cover_xl || item.album?.cover_big || item.album?.cover_medium || '',
+        rank: Number(item.rank) || 0
+      });
     }
+    return out;
+  } catch (_) {
+    return [];
+  }
+}
 
-    if (url) {
-      const res = await fetchWithTimeout(url);
-      if (res.ok) {
-        const data: any = await res.json();
-        for (const item of data.data || []) {
-          if (!item.title || !item.artist?.name) continue;
-          results.push({
+/**
+ * Enriches a Last.fm (artist, title) track suggestion with verified cover, duration & Deezer rank.
+ */
+async function enrichTrackViaDeezerSearch(artist: string, title: string): Promise<CandidateTrack | null> {
+  try {
+    const q = `artist:"${artist}" track:"${title}"`;
+    const res = await fetchWithTimeout(
+      `https://api.deezer.com/search?q=${encodeURIComponent(q)}&limit=3`
+    );
+    if (res.ok) {
+      const data: any = await res.json();
+      const targetKey = normalizeTrackKey(artist, title);
+      for (const item of data.data || []) {
+        if (!item?.title || !item?.artist?.name) continue;
+        const itemKey = normalizeTrackKey(item.artist.name, item.title_short || item.title);
+        if (itemKey === targetKey || isNameMatch(item.artist.name, artist)) {
+          return {
             id: `dz_${item.id}`,
             title: item.title_short || item.title,
             artist: item.artist.name,
             album: item.album?.title || '',
             duration_ms: (item.duration || 180) * 1000,
-            cover_url: item.album?.cover_xl || item.album?.cover_big || item.album?.cover_medium || ''
-          });
+            cover_url: item.album?.cover_xl || item.album?.cover_big || item.album?.cover_medium || '',
+            rank: Number(item.rank) || 0
+          };
         }
       }
     }
   } catch (_) {}
-  return results;
+  return {
+    id: `lfm_${Math.abs(hashCode(normalizeTrackKey(artist, title)))}`,
+    title,
+    artist,
+    album: '',
+    duration_ms: 190000,
+    cover_url: '',
+    rank: 0
+  };
 }
 
 /**
  * Cleans up orphan tracks on disk & DB that were only in old Daily Mixes
  * and were not liked or added to any permanent playlist.
- * Preserves tracks recommended in the last 7 days so recurrent tracks can play instantly.
  */
 export function cleanupOrphanDailyMixTracks() {
   try {
-    // Only clean up tracks that have been unlinked for >= 24h AND were not played recently (protects play-instant tracks)
     const unlinkedTracks: any[] = db.prepare(`
       SELECT t.id, t.file_path, t.artist, t.title, t.spotify_id
       FROM tracks t
@@ -733,54 +1017,49 @@ export function cleanupOrphanDailyMixTracks() {
         )
     `).all();
 
-    if (unlinkedTracks.length === 0) return;
+    if (unlinkedTracks.length > 0) {
+      const recentHistoryRows: any[] = db.prepare(`
+        SELECT track_key, spotify_id FROM daily_mix_history
+        WHERE created_at >= datetime('now', '-7 days')
+      `).all();
 
-    // Get active history from past 7 days to preserve recently recommended tracks
-    const recentHistoryRows: any[] = db.prepare(`
-      SELECT track_key, spotify_id FROM daily_mix_history
-      WHERE created_at >= datetime('now', '-7 days')
-    `).all();
+      const recentKeys = new Set<string>();
+      const recentSpIds = new Set<string>();
+      for (const r of recentHistoryRows) {
+        if (r.track_key) recentKeys.add(r.track_key);
+        if (r.spotify_id) recentSpIds.add(r.spotify_id);
+      }
 
-    const recentKeys = new Set<string>();
-    const recentSpIds = new Set<string>();
-    for (const r of recentHistoryRows) {
-      if (r.track_key) recentKeys.add(r.track_key);
-      if (r.spotify_id) recentSpIds.add(r.spotify_id);
+      const toDelete: any[] = [];
+      for (const tr of unlinkedTracks) {
+        if (tr.spotify_id && recentSpIds.has(tr.spotify_id)) continue;
+        const key = normalizeTrackKey(tr.artist, tr.title);
+        if (recentKeys.has(key)) continue;
+        toDelete.push(tr);
+      }
+
+      if (toDelete.length > 0) {
+        const deleteStmt = db.prepare('DELETE FROM tracks WHERE id = ?');
+        const deleteTx = db.transaction((items: any[]) => {
+          for (const item of items) {
+            if (item.file_path && fs.existsSync(item.file_path) && isPathInsideMusicDir(item.file_path)) {
+              try {
+                fs.unlinkSync(item.file_path);
+              } catch (_) {}
+            }
+            deleteStmt.run(item.id);
+          }
+        });
+
+        deleteTx(toDelete);
+        console.log(`[DailyMix Cleanup] Removed ${toDelete.length} unliked orphan track(s) from old mixes.`);
+      }
     }
 
-    const toDelete: any[] = [];
-    for (const tr of unlinkedTracks) {
-      if (tr.spotify_id && recentSpIds.has(tr.spotify_id)) {
-        continue;
-      }
-      const key = normalizeTrackKey(tr.artist, tr.title);
-      if (recentKeys.has(key)) {
-        continue;
-      }
-      toDelete.push(tr);
-    }
-
-    if (toDelete.length === 0) return;
-
-    const deleteStmt = db.prepare('DELETE FROM tracks WHERE id = ?');
-    const deleteTx = db.transaction((items: any[]) => {
-      for (const item of items) {
-        if (item.file_path && fs.existsSync(item.file_path) && isPathInsideMusicDir(item.file_path)) {
-          try {
-            fs.unlinkSync(item.file_path);
-          } catch (_) {}
-        }
-        deleteStmt.run(item.id);
-      }
-    });
-
-    deleteTx(toDelete);
-    console.log(`[DailyMix Cleanup] Removed ${toDelete.length} unliked orphan track(s) from old mixes.`);
-
-    // Clean up stale daily_mix_history older than 30 days to keep database compact
     try {
       db.prepare("DELETE FROM daily_mix_history WHERE created_at < datetime('now', '-30 days')").run();
     } catch (_) {}
+    pruneStaleLastFmCache();
   } catch (err: any) {
     console.warn('[DailyMix Cleanup Warning]:', err.message);
   }
@@ -832,10 +1111,6 @@ export function findLocalTrackByInfo(title: string, artist: string, spotifyId?: 
   }
 }
 
-/**
- * Loads recent history of tracks recommended to the user in Daily Mixes.
- * Returns a Set of normalized track keys from the last `days` days.
- */
 export function getRecentDailyMixHistoryKeys(userId: number, days = 14): Set<string> {
   const set = new Set<string>();
   try {
@@ -853,30 +1128,37 @@ export function getRecentDailyMixHistoryKeys(userId: number, days = 14): Set<str
 }
 
 /**
- * Gets a pool of recurrent candidate tracks that appeared in previous Daily Mixes
- * for this category between 2 and 14 days ago (excluding today and yesterday to prevent back-to-back repeats).
+ * Returns ONLY qualified recurrent tracks from previous Daily Mixes (2 to 21 days ago)
+ * that the user actually listened to (>= 60% of duration, or >= 90s when duration unknown).
+ * Never resurfaces tracks the user ignored or skipped!
  */
 export function getRecurrentCandidatesForCategory(
   userId: number,
   categoryKey: string,
   todayDate: string,
   ownedTrackKeys: Set<string>,
-  isBlacklisted: (artist: string, title: string, spId?: string) => boolean
+  isBlacklisted: (artist: string, title: string, spId?: string) => boolean,
+  qualifiedPlayCounts?: Map<string, { qualifiedPlays: number; weightedScore: number }>
 ): SpotifyTrack[] {
   try {
     const rows = db.prepare(`
-      SELECT DISTINCT title, artist, album, duration_ms, cover_url, spotify_id, track_key
+      SELECT DISTINCT title, artist, album, duration_ms, cover_url, spotify_id, track_key, recommended_date
       FROM daily_mix_history
       WHERE user_id = ?
         AND category = ?
         AND recommended_date != ?
         AND recommended_date < date(?, '-1 day')
-        AND created_at >= datetime('now', '-14 days')
-      ORDER BY RANDOM()
-      LIMIT 40
+        AND created_at >= datetime('now', '-21 days')
+      ORDER BY created_at DESC
+      LIMIT 120
     `).all(userId, categoryKey, todayDate, todayDate) as any[];
 
-    const results: SpotifyTrack[] = [];
+    let playMap = qualifiedPlayCounts;
+    if (!playMap) {
+      playMap = loadUserListeningEngagement(userId).trackStats;
+    }
+
+    const qualified: { track: SpotifyTrack; score: number }[] = [];
     const seen = new Set<string>();
 
     for (const r of rows) {
@@ -884,27 +1166,34 @@ export function getRecurrentCandidatesForCategory(
       if (seen.has(key)) continue;
       if (ownedTrackKeys.has(key)) continue;
       if (isBlacklisted(r.artist, r.title, r.spotify_id)) continue;
-      seen.add(key);
 
-      results.push({
-        id: r.spotify_id || `hist_${Math.abs(hashCode(key))}`,
-        title: r.title,
-        artist: r.artist,
-        album: r.album || '',
-        duration_ms: r.duration_ms || 180000,
-        cover_url: r.cover_url || ''
+      const stat = playMap.get(key);
+      if (!stat || stat.qualifiedPlays < 1) {
+        continue; // STRICT: only return tracks the user genuinely listened through!
+      }
+
+      seen.add(key);
+      qualified.push({
+        track: {
+          id: r.spotify_id || `hist_${Math.abs(hashCode(key))}`,
+          title: r.title,
+          artist: r.artist,
+          album: r.album || '',
+          duration_ms: r.duration_ms || 180000,
+          cover_url: r.cover_url || ''
+        },
+        score: stat.weightedScore + stat.qualifiedPlays * 2 + Math.random() * 1.5
       });
     }
-    return results;
+
+    qualified.sort((a, b) => b.score - a.score);
+    return qualified.map(q => q.track);
   } catch (err: any) {
     console.warn('[DailyMix] getRecurrentCandidates error:', err.message);
     return [];
   }
 }
 
-/**
- * Records newly selected tracks into daily_mix_history.
- */
 export function recordDailyMixHistory(
   userId: number,
   category: string,
@@ -940,18 +1229,93 @@ export function recordDailyMixHistory(
   }
 }
 
-function shuffleCandidatesWithVariety(tracks: SpotifyTrack[]): SpotifyTrack[] {
-  if (tracks.length <= 2) return tracks;
-  const topSlice = tracks.slice(0, 15).sort(() => Math.random() - 0.5);
-  const deepSlice = tracks.slice(15).sort(() => Math.random() - 0.5);
-  const mixed: SpotifyTrack[] = [];
-  let tI = 0;
-  let dI = 0;
-  while (tI < topSlice.length || dI < deepSlice.length) {
-    if (tI < topSlice.length) mixed.push(topSlice[tI++]);
-    if (dI < deepSlice.length && Math.random() > 0.25) mixed.push(deepSlice[dI++]);
+interface TrackEngagementStat {
+  qualifiedPlays: number;
+  shortPlays: number;
+  weightedScore: number;
+}
+
+interface ArtistEngagementStat {
+  qualifiedPlays: number;
+  shortPlays: number;
+  weightedScore: number;
+}
+
+/**
+ * Computes time-decayed listening engagement from listening_logs (last 90 days).
+ * Full listens (>=60% duration or >=120s) boost artist/track scores; short abandons dampen them slightly.
+ */
+function loadUserListeningEngagement(userId: number): {
+  trackStats: Map<string, TrackEngagementStat>;
+  artistStats: Map<string, ArtistEngagementStat>;
+} {
+  const trackStats = new Map<string, TrackEngagementStat>();
+  const artistStats = new Map<string, ArtistEngagementStat>();
+
+  try {
+    const rows = db.prepare(`
+      SELECT track_title, track_artist, duration_sec, listened_sec, played_at
+      FROM listening_logs
+      WHERE user_id = ? AND played_at >= datetime('now', '-90 days')
+    `).all(userId) as Array<{
+      track_title: string;
+      track_artist: string;
+      duration_sec: number;
+      listened_sec: number;
+      played_at: string;
+    }>;
+
+    const nowMs = Date.now();
+    const DAY_MS = 24 * 60 * 60 * 1000;
+
+    for (const r of rows) {
+      const tKey = normalizeTrackKey(r.track_artist || '', r.track_title || '');
+      const aKey = extractPrimaryArtist(r.track_artist || '').toLowerCase().trim();
+      if (!tKey || !aKey) continue;
+
+      const playedMs = Date.parse((r.played_at || '').replace(' ', 'T') + 'Z');
+      const ageDays = Number.isFinite(playedMs) ? Math.max(0, (nowMs - playedMs) / DAY_MS) : 30;
+      const decay = ageDays <= 7 ? 3.0 : ageDays <= 30 ? 2.0 : 1.0;
+
+      const dur = Number(r.duration_sec) || 0;
+      const listened = Number(r.listened_sec) || 0;
+      const isQualified = dur > 0
+        ? (listened >= dur * 0.60 || listened >= 120)
+        : (listened >= 90);
+      const isShort = dur > 0
+        ? (listened < dur * 0.35 && listened < 45)
+        : (listened < 30);
+
+      let ts = trackStats.get(tKey);
+      if (!ts) {
+        ts = { qualifiedPlays: 0, shortPlays: 0, weightedScore: 0 };
+        trackStats.set(tKey, ts);
+      }
+      let as = artistStats.get(aKey);
+      if (!as) {
+        as = { qualifiedPlays: 0, shortPlays: 0, weightedScore: 0 };
+        artistStats.set(aKey, as);
+      }
+
+      if (isQualified) {
+        ts.qualifiedPlays++;
+        ts.weightedScore += decay;
+        as.qualifiedPlays++;
+        as.weightedScore += decay;
+      } else if (isShort) {
+        ts.shortPlays++;
+        as.shortPlays++;
+      } else {
+        // Medium listen (35–60%): small positive credit
+        ts.weightedScore += decay * 0.35;
+        as.weightedScore += decay * 0.35;
+      }
+    }
+  } catch (err: any) {
+    console.warn('[DailyMix] loadUserListeningEngagement warning:', err.message);
   }
-  return mixed;
+
+  return { trackStats, artistStats };
 }
 
 export function getUserTimezone(userId: number): string {
@@ -993,12 +1357,7 @@ export function getTodayDateKey(timeZone?: string): string {
   return getLocalTimeParts(timeZone).dateKey;
 }
 
-/**
- * Returns existing Daily Mixes for today, or generates new ones if none exist for today (or if forceRefresh = true).
- * Respects nightly_mix_hour: between 00:00 and targetHour, serves existing previous-day mixes instead of regenerating at midnight.
- */
 export async function getOrGenerateDailyMixes(userId: number, forceRefresh = false, timeZone?: string): Promise<any[]> {
-  // Prevent concurrent duplicate generation for the same user upfront
   if (generationInProgress.has(userId)) {
     return await generationInProgress.get(userId)!;
   }
@@ -1019,8 +1378,6 @@ export async function getOrGenerateDailyMixes(userId: number, forceRefresh = fal
       return existingMixes.map(enrichDailyMixRow);
     }
 
-    // Check if nightly auto-update is enabled and we haven't reached the scheduled hour yet (e.g. 00:00–02:59 when scheduled for 03:00).
-    // In that case, keep serving yesterday's/latest mixes instead of regenerating at midnight on app open.
     const sched = db.prepare(`
       SELECT COALESCE(nightly_mix_enabled, 1) as nightly_mix_enabled,
              COALESCE(nightly_mix_hour, 3) as nightly_mix_hour
@@ -1047,7 +1404,6 @@ export async function getOrGenerateDailyMixes(userId: number, forceRefresh = fal
     }
   }
 
-  // Double check in case concurrent generation started while checking DB
   if (generationInProgress.has(userId)) {
     return await generationInProgress.get(userId)!;
   }
@@ -1099,9 +1455,8 @@ function enrichDailyMixRow(row: any) {
   };
 }
 
-/**
- * Playlist name heuristics to separate user-curated "Old/Retro/Classic" playlists from "Gym/Modern/Workout" playlists.
- */
+// ----------------- PLAYLIST CONTEXT HEURISTICS -----------------
+
 function isRetroPlaylistName(name?: string | null): boolean {
   if (!name) return false;
   return /\b(old|retro|classic|70s|80s|90s|vintage|gold|старые|ретро|классика)\b/i.test(name);
@@ -1109,12 +1464,67 @@ function isRetroPlaylistName(name?: string | null): boolean {
 
 function isModernWorkoutPlaylistName(name?: string | null): boolean {
   if (!name) return false;
-  return /\b(gym|workout|fitness|phonk|sport|rage|hard|зал|тренировка|фонк)\b/i.test(name);
+  return /\b(gym|workout|fitness|sport|rage|hard|зал|тренировка)\b/i.test(name);
 }
 
+function isPhonkPlaylistName(name?: string | null): boolean {
+  if (!name) return false;
+  return /\b(phonk|funk|drift|montagem|brazil|фонк|фанк)\b/i.test(name);
+}
+
+function isPopPlaylistName(name?: string | null): boolean {
+  if (!name) return false;
+  return /\b(pop|поп)\b/i.test(name);
+}
+
+function isRockPlaylistName(name?: string | null): boolean {
+  if (!name) return false;
+  return /\b(rock|metal|рок|метал)\b/i.test(name);
+}
+
+function isRapPlaylistName(name?: string | null): boolean {
+  if (!name) return false;
+  return /\b(rap|hip[\s-]*hop|trap|рэп|хип[\s-]*хоп)\b/i.test(name);
+}
+
+/**
+ * Weighted sampling without replacement: prioritizes high-score items while preserving day-to-day variety.
+ */
+function weightedSample<T>(items: T[], getWeight: (item: T) => number, count: number): T[] {
+  const pool = items.map(item => ({ item, weight: Math.max(0.05, getWeight(item)) }));
+  const chosen: T[] = [];
+  while (chosen.length < count && pool.length > 0) {
+    const total = pool.reduce((acc, p) => acc + p.weight, 0);
+    let r = Math.random() * total;
+    let idx = 0;
+    for (let i = 0; i < pool.length; i++) {
+      r -= pool[i].weight;
+      if (r <= 0) {
+        idx = i;
+        break;
+      }
+    }
+    chosen.push(pool[idx].item);
+    pool.splice(idx, 1);
+  }
+  return chosen;
+}
+
+// ----------------- CORE GENERATION ENGINE -----------------
+
 async function generateDailyMixesInternal(userId: number, today: string): Promise<any[]> {
-  // 1. Gather all user tracks from permanent playlists and liked_tracks, including source playlist name
-  const userTracks: any[] = db.prepare(`
+  const prefs = getDailyMixPreferences(userId);
+  const { trackStats, artistStats } = loadUserListeningEngagement(userId);
+
+  // Load liked track IDs
+  const likedTrackIds = new Set<number>();
+  try {
+    const likedRows = db.prepare('SELECT track_id FROM liked_tracks WHERE user_id = ?').all(userId) as { track_id: number }[];
+    for (const r of likedRows) likedTrackIds.add(r.track_id);
+  } catch (_) {}
+
+  // 1. Gather user tracks respecting sourcePlaylistIds & includeLiked
+  const queryAllUserTracks = (): any[] => db.prepare(`
     SELECT DISTINCT
       t.id, t.title, t.artist, t.album, t.duration_ms, t.cover_url, t.spotify_id,
       p.id as source_playlist_id,
@@ -1126,20 +1536,76 @@ async function generateDailyMixesInternal(userId: number, today: string): Promis
     WHERE p.user_id = ? OR lt.user_id = ?
   `).all(userId, userId, userId);
 
+  let userTracks: any[] = [];
+  if (prefs.sourcePlaylistIds.length > 0 || !prefs.includeLiked) {
+    const parts: any[] = [];
+    if (prefs.sourcePlaylistIds.length > 0) {
+      const placeholders = prefs.sourcePlaylistIds.map(() => '?').join(',');
+      const plRows = db.prepare(`
+        SELECT DISTINCT
+          t.id, t.title, t.artist, t.album, t.duration_ms, t.cover_url, t.spotify_id,
+          p.id as source_playlist_id,
+          p.name as source_playlist_name
+        FROM tracks t
+        JOIN playlist_tracks pt ON pt.track_id = t.id
+        JOIN playlists p ON p.id = pt.playlist_id
+        WHERE p.user_id = ? AND COALESCE(p.is_daily_mix, 0) = 0 AND p.deleted_at IS NULL
+          AND p.id IN (${placeholders})
+      `).all(userId, ...prefs.sourcePlaylistIds);
+      parts.push(...plRows);
+    } else {
+      // All permanent playlists (without liked)
+      const plRows = db.prepare(`
+        SELECT DISTINCT
+          t.id, t.title, t.artist, t.album, t.duration_ms, t.cover_url, t.spotify_id,
+          p.id as source_playlist_id,
+          p.name as source_playlist_name
+        FROM tracks t
+        JOIN playlist_tracks pt ON pt.track_id = t.id
+        JOIN playlists p ON p.id = pt.playlist_id
+        WHERE p.user_id = ? AND COALESCE(p.is_daily_mix, 0) = 0 AND p.deleted_at IS NULL
+      `).all(userId);
+      parts.push(...plRows);
+    }
+
+    if (prefs.includeLiked) {
+      const likedRows = db.prepare(`
+        SELECT DISTINCT
+          t.id, t.title, t.artist, t.album, t.duration_ms, t.cover_url, t.spotify_id,
+          NULL as source_playlist_id,
+          NULL as source_playlist_name
+        FROM tracks t
+        JOIN liked_tracks lt ON lt.track_id = t.id
+        WHERE lt.user_id = ?
+      `).all(userId);
+      parts.push(...likedRows);
+    }
+
+    userTracks = parts;
+    if (userTracks.length === 0) {
+      userTracks = queryAllUserTracks();
+    }
+  } else {
+    userTracks = queryAllUserTracks();
+  }
+
   if (userTracks.length === 0) {
     return [];
   }
 
-  // 2. Blacklist checker with full normalization & artist splitting
+  // Always exclude ALL tracks owned across the user's entire library from "new" discoveries
+  const allLibraryTracks = prefs.sourcePlaylistIds.length > 0 || !prefs.includeLiked
+    ? queryAllUserTracks()
+    : userTracks;
+
   const isBlacklisted = (artist: string, title: string, spId?: string) => {
     return isTrackBlacklistedForUser(userId, title, artist, spId);
   };
 
-  // Build set of all tracks already owned by user
   const ownedTrackKeys = new Set<string>();
   const ownedSpotifyIds = new Set<string>();
   const ownedTitleToArtists = new Map<string, Set<string>>();
-  for (const ut of userTracks) {
+  for (const ut of allLibraryTracks) {
     ownedTrackKeys.add(normalizeTrackKey(ut.artist, ut.title));
     if (ut.spotify_id) ownedSpotifyIds.add(ut.spotify_id);
     const cleanT = (ut.title || '').toLowerCase().replace(/\s*[\(\[].*?[\)\]]/g, '').trim();
@@ -1149,12 +1615,14 @@ async function generateDailyMixesInternal(userId: number, today: string): Promis
     }
   }
 
-  // 3. Extract unique primary artists, count frequency, and track source playlists
+  // 2. Build artist profiles weighted by listening_logs + liked_tracks + library presence
   const artistMap = new Map<string, {
     displayName: string;
     count: number;
+    likedCount: number;
+    engagementScore: number;
     sampleTitle: string;
-    tracks: any[];
+    tracks: (any & { engagementScore: number })[];
     playlistIds: Set<number>;
     playlistNames: Set<string>;
   }>();
@@ -1163,35 +1631,63 @@ async function generateDailyMixesInternal(userId: number, today: string): Promis
     if (isBlacklisted(ut.artist, ut.title, ut.spotify_id)) continue;
     const primary = extractPrimaryArtist(ut.artist);
     const key = primary.toLowerCase();
+    const tKey = normalizeTrackKey(ut.artist, ut.title);
+    const isLiked = likedTrackIds.has(ut.id);
+    const tStat = trackStats.get(tKey);
+
+    const trackEngagement = Math.max(
+      0.3,
+      1.0 +
+        (isLiked ? 4.5 : 0) +
+        Math.min(18, (tStat?.weightedScore || 0) * 1.6) -
+        Math.min(2.5, (tStat?.shortPlays || 0) * 0.6)
+    );
+
     if (!artistMap.has(key)) {
       artistMap.set(key, {
         displayName: primary,
         count: 0,
+        likedCount: 0,
+        engagementScore: 0,
         sampleTitle: ut.title,
         tracks: [],
         playlistIds: new Set(),
         playlistNames: new Set()
       });
     }
+
     const entry = artistMap.get(key)!;
     if (!entry.tracks.some(t => t.id === ut.id)) {
-      entry.tracks.push(ut);
+      entry.tracks.push({ ...ut, engagementScore: trackEngagement });
       entry.count++;
+      if (isLiked) entry.likedCount++;
     }
-    if (ut.source_playlist_id) {
-      entry.playlistIds.add(ut.source_playlist_id);
-    }
-    if (ut.source_playlist_name) {
-      entry.playlistNames.add(ut.source_playlist_name);
+    if (ut.source_playlist_id) entry.playlistIds.add(ut.source_playlist_id);
+    if (ut.source_playlist_name) entry.playlistNames.add(ut.source_playlist_name);
+  }
+
+  for (const [key, info] of artistMap.entries()) {
+    const aStat = artistStats.get(key);
+    info.engagementScore = Math.max(
+      0.5,
+      Math.sqrt(info.count) * 2.2 +
+        info.likedCount * 3.5 +
+        Math.min(45, (aStat?.weightedScore || 0) * 1.4) -
+        Math.min(6, (aStat?.shortPlays || 0) * 0.4)
+    );
+    // Keep highest-engaged track title as sampleTitle for better genre/language hints
+    info.tracks.sort((a, b) => b.engagementScore - a.engagementScore);
+    if (info.tracks[0]?.title) {
+      info.sampleTitle = info.tracks[0].title;
     }
   }
 
-  // Sort artists by track count descending, take top 65 so all playlists are well-represented
+  // Sort artists by engagementScore descending (top 85)
   const sortedArtists = Array.from(artistMap.entries())
-    .sort((a, b) => b[1].count - a[1].count)
-    .slice(0, 65);
+    .sort((a, b) => b[1].engagementScore - a[1].engagementScore)
+    .slice(0, 85);
 
-  // Resolve artist metadata in batches of 4 with pauses to prevent Deezer 429
+  // Resolve artist metadata in batches of 4
   const metadataByArtist = new Map<string, ArtistMetadataRecord>();
   const batchSize = 4;
   for (let i = 0; i < sortedArtists.length; i += batchSize) {
@@ -1203,15 +1699,17 @@ async function generateDailyMixesInternal(userId: number, today: string): Promis
       metadataByArtist.set(meta.artist_name, meta);
     }
     if (i + batchSize < sortedArtists.length) {
-      await delay(100);
+      await delay(80);
     }
   }
 
-  // 4. Group artists & their user tracks into categories, accounting for source playlist context
+  // 3. Smart Vibe & Playlist-Context Clustering
   type ClusterArtist = {
     key: string;
     displayName: string;
     count: number;
+    likedCount: number;
+    engagementScore: number;
     playlistIds: Set<number>;
     playlistNames: Set<string>;
     meta: ArtistMetadataRecord;
@@ -1220,7 +1718,7 @@ async function generateDailyMixesInternal(userId: number, today: string): Promis
 
   const rawClusters = new Map<string, {
     artists: ClusterArtist[];
-    userTracks: any[];
+    userTracks: (any & { engagementScore: number })[];
   }>();
 
   const ensureCluster = (catKey: string) => {
@@ -1236,17 +1734,23 @@ async function generateDailyMixesInternal(userId: number, today: string): Promis
 
     if (!cat) {
       const isRu = isCisArtist(info.displayName, info.sampleTitle);
-      cat = isRu ? 'hiphop_ru' : 'pop';
+      cat = isRu ? 'pop_ru' : 'pop';
     }
 
-    // Apply Source Playlist Context (Improvement #2):
-    // If an artist is in a Retro/Old playlist (e.g. "Old songs") and NOT in a Gym/Workout playlist,
-    // prevent them from polluting Modern Rock ('rock') unless they are an explicit Modern Rock anchor.
     const pNames = Array.from(info.playlistNames);
     const inRetroPlaylist = pNames.some(isRetroPlaylistName);
     const inModernWorkoutPlaylist = pNames.some(isModernWorkoutPlaylistName);
+    const inPhonkPlaylist = pNames.some(isPhonkPlaylistName);
+    const inRockPlaylist = pNames.some(isRockPlaylistName);
+    const inPopPlaylist = pNames.some(isPopPlaylistName);
+    const inRapPlaylist = pNames.some(isRapPlaylistName);
 
-    if (cat === 'rock' && inRetroPlaylist && !inModernWorkoutPlaylist) {
+    const hasPhonkTracks = info.tracks.some(t => isPhonkTrackHint(t.title));
+
+    // Context overrides from user's own playlists (smart vibe separation!)
+    if ((inPhonkPlaylist || hasPhonkTracks) && (cat === 'electronic' || cat === 'pop' || cat === 'hiphop_intl')) {
+      cat = 'phonk';
+    } else if (cat === 'rock' && inRetroPlaylist && !inModernWorkoutPlaylist && !inRockPlaylist) {
       const relLower = (meta?.related_artists || []).map(r => r.name.toLowerCase().trim());
       const modernOverlap = relLower.filter(r => MODERN_ROCK_ANCHORS.has(r)).length;
       if (!MODERN_ROCK_ANCHORS.has(artistKey) && modernOverlap < 2) {
@@ -1256,6 +1760,10 @@ async function generateDailyMixesInternal(userId: number, today: string): Promis
       if (!CLASSIC_ROCK_ANCHORS.has(artistKey)) {
         cat = 'rock';
       }
+    } else if (cat === 'pop' && inRetroPlaylist && !inPopPlaylist) {
+      cat = 'retro_pop';
+    } else if (cat === 'hiphop_ru' && inPopPlaylist && !inRapPlaylist) {
+      cat = 'pop_ru';
     }
 
     const cluster = ensureCluster(cat);
@@ -1263,6 +1771,8 @@ async function generateDailyMixesInternal(userId: number, today: string): Promis
       key: artistKey,
       displayName: info.displayName,
       count: info.count,
+      likedCount: info.likedCount,
+      engagementScore: info.engagementScore,
       playlistIds: info.playlistIds,
       playlistNames: info.playlistNames,
       meta: meta || {
@@ -1283,13 +1793,10 @@ async function generateDailyMixesInternal(userId: number, today: string): Promis
     }
   }
 
-  // 5. Graph Overlap & Co-occurrence Filtering within each cluster (Improvement #4):
-  // Prune accidental genre-tag outliers (e.g., an artist whose related_artists graph has 0 overlap
-  // with every other artist in the cluster).
+  // 4. Graph + Playlist Co-occurrence Outlier Pruning
   for (const [catKey, cluster] of rawClusters.entries()) {
     if (cluster.artists.length < 4) continue;
 
-    // Build related set for each artist in the cluster
     const relSets = new Map<string, Set<string>>();
     for (const a of cluster.artists) {
       const s = new Set<string>();
@@ -1299,7 +1806,6 @@ async function generateDailyMixesInternal(userId: number, today: string): Promis
       relSets.set(a.key, s);
     }
 
-    // Compute graphDegree: how many other artists in this cluster share a direct link or common related artist
     let connectedArtistsCount = 0;
     for (const a of cluster.artists) {
       const aRels = relSets.get(a.key)!;
@@ -1317,7 +1823,15 @@ async function generateDailyMixesInternal(userId: number, today: string): Promis
             }
           }
         }
-        if (directLink || sharedNeighbor) {
+        // Also count playlist co-occurrence inside dedicated single-vibe playlists
+        let sharedPlaylist = false;
+        for (const pid of a.playlistIds) {
+          if (b.playlistIds.has(pid)) {
+            sharedPlaylist = true;
+            break;
+          }
+        }
+        if (directLink || sharedNeighbor || sharedPlaylist) {
           degree++;
         }
       }
@@ -1325,17 +1839,16 @@ async function generateDailyMixesInternal(userId: number, today: string): Promis
       if (degree >= 1) connectedArtistsCount++;
     }
 
-    // If the cluster has a well-connected core (>= 3 connected artists), remove isolated outliers (graphDegree === 0)
-    // unless they are explicit category anchors.
     if (connectedArtistsCount >= 3) {
       const isAnchorForCat = (artistKey: string): boolean => {
         if (catKey === 'rock') return MODERN_ROCK_ANCHORS.has(artistKey);
         if (catKey === 'classic_rock') return CLASSIC_ROCK_ANCHORS.has(artistKey);
+        if (catKey === 'retro_pop') return RETRO_POP_ANCHORS.has(artistKey);
         return false;
       };
 
       const filteredArtists = cluster.artists.filter(
-        a => (a.graphDegree || 0) >= 1 || isAnchorForCat(a.key)
+        a => (a.graphDegree || 0) >= 1 || isAnchorForCat(a.key) || a.engagementScore >= 12
       );
 
       if (filteredArtists.length >= 3) {
@@ -1348,35 +1861,30 @@ async function generateDailyMixesInternal(userId: number, today: string): Promis
     }
   }
 
-  // Only merge closely-related sub-branches if one has < 2 tracks (e.g. phonk into electronic)
-  // NEVER merge classic_rock with modern rock, or rock with hip-hop!
-  const mergeClusterInto = (fromKey: string, intoKey: string) => {
-    const fromC = rawClusters.get(fromKey);
-    if (!fromC) return;
-    const intoC = ensureCluster(intoKey);
-    intoC.artists.push(...fromC.artists);
-    for (const t of fromC.userTracks) {
-      if (!intoC.userTracks.some(e => e.id === t.id)) intoC.userTracks.push(t);
-    }
-    rawClusters.delete(fromKey);
-  };
+  // Only keep clusters with >= 3 distinct user artists and >= 3 tracks (eliminates 1-artist fallback garbage mixes!)
+  const scoreCluster = (c: { artists: ClusterArtist[]; userTracks: any[] }) =>
+    c.artists.reduce((acc, a) => acc + a.engagementScore, 0);
 
-  if (rawClusters.has('phonk') && rawClusters.get('phonk')!.userTracks.length < 2 && rawClusters.has('electronic')) {
-    mergeClusterInto('phonk', 'electronic');
-  }
-
-  // Keep clusters that have at least 2 tracks from user's library
   let validClusters = Array.from(rawClusters.entries())
-    .filter(([_, c]) => c.userTracks.length >= 2)
-    .sort((a, b) => b[1].userTracks.length - a[1].userTracks.length)
+    .filter(([_, c]) => c.artists.length >= 3 && c.userTracks.length >= 3)
+    .sort((a, b) => scoreCluster(b[1]) - scoreCluster(a[1]))
     .slice(0, 6);
 
+  // Relax threshold ONLY for very small user libraries that have no cluster with >= 3 artists
+  if (validClusters.length === 0) {
+    validClusters = Array.from(rawClusters.entries())
+      .filter(([_, c]) => c.userTracks.length >= 2)
+      .sort((a, b) => scoreCluster(b[1]) - scoreCluster(a[1]))
+      .slice(0, 3);
+  }
   if (validClusters.length === 0 && rawClusters.size > 0) {
     validClusters = [Array.from(rawClusters.entries())[0]];
   }
 
-  // Prepare all new Daily Mixes in memory (network calls to Deezer/iTunes) BEFORE deleting old mixes
-  // so a network failure or restart never leaves the user with 0 Daily Mixes or deleted audio files.
+  const TARGET_MIX_SIZE = 25;
+  const recentHistoryKeys = getRecentDailyMixHistoryKeys(userId, 14);
+  const lastFmEnabled = Boolean(getLastFmApiKey());
+
   const preparedMixes: Array<{
     catKey: string;
     mixNumber: number;
@@ -1388,7 +1896,6 @@ async function generateDailyMixesInternal(userId: number, today: string): Promis
     reserveTracks: SpotifyTrack[];
     discoveryTracksToRecord: any[];
   }> = [];
-  const TARGET_MIX_SIZE = 25; // EXACTLY 25 tracks in every Daily Mix
 
   for (let idx = 0; idx < validClusters.length; idx++) {
     const [catKey, cluster] = validClusters[idx];
@@ -1401,165 +1908,336 @@ async function generateDailyMixesInternal(userId: number, today: string): Promis
       keywords: []
     };
 
-    // Sort cluster artists by connectivity + track count so the most representative core artists lead the mix
+    const isCisCluster = catKey === 'hiphop_ru' || catKey === 'pop_ru';
+    const clusterSlowedRatio = cluster.userTracks.length > 0
+      ? cluster.userTracks.filter(t => SLOWED_SPED_REGEX.test(t.title || '')).length / cluster.userTracks.length
+      : 0;
+    const clusterHasHoliday = cluster.userTracks.some(t => HOLIDAY_REGEX.test(t.title || ''));
+
+    const versionFilterOpts = {
+      allowSlowed: catKey === 'phonk' || clusterSlowedRatio >= 0.25,
+      allowHoliday: clusterHasHoliday,
+      minDurationMs: catKey === 'phonk' ? 55_000 : 75_000,
+      maxDurationMs: catKey === 'classic_rock' ? 570_000 : 480_000
+    };
+
+    // Rank cluster artists by engagementScore + graph connectivity
     const rankedClusterArtists = [...cluster.artists].sort((a, b) => {
-      const scoreA = a.count * 2 + (a.graphDegree || 0) * 1.5 + Math.random() * 1.5;
-      const scoreB = b.count * 2 + (b.graphDegree || 0) * 1.5 + Math.random() * 1.5;
+      const scoreA = a.engagementScore * 1.8 + (a.graphDegree || 0) * 1.2;
+      const scoreB = b.engagementScore * 1.8 + (b.graphDegree || 0) * 1.2;
       return scoreB - scoreA;
     });
 
     const coreArtistKeys = new Set(rankedClusterArtists.map(a => a.key));
+    const clusterGenreTokens = new Set<string>();
+    for (const ca of rankedClusterArtists.slice(0, 15)) {
+      for (const g of ca.meta.genres || []) {
+        if (g.length >= 2) clusterGenreTokens.add(g);
+      }
+    }
 
-    // 1. Pick 2-3 familiar tracks from user's library in this cluster
-    // User requested: "например 2-3 песни из моих любимых или плейлистов"
-    const TARGET_FAMILIAR_COUNT = Math.min(3, Math.max(2, Math.min(cluster.userTracks.length, 3)));
-    const shuffledUserTracks = [...cluster.userTracks]
-      .filter(ut => coreArtistKeys.has(extractPrimaryArtist(ut.artist).toLowerCase()))
-      .sort(() => Math.random() - 0.5);
+    // 1. Familiar tracks from user's library (respects user's noveltyMode / familiarCount preference!)
+    const targetFamiliarCount = Math.min(
+      prefs.familiarCount,
+      Math.max(2, Math.min(cluster.userTracks.length, prefs.familiarCount))
+    );
+
+    const eligibleUserTracks = cluster.userTracks.filter(ut =>
+      coreArtistKeys.has(extractPrimaryArtist(ut.artist).toLowerCase())
+    );
+    const weightedFamiliarPick = weightedSample(
+      eligibleUserTracks,
+      (ut) => Math.pow(ut.engagementScore || 1, 1.25),
+      Math.min(eligibleUserTracks.length, targetFamiliarCount * 3)
+    );
 
     const familiarTracks: any[] = [];
     const familiarArtistsUsed = new Set<string>();
-
-    for (const ut of shuffledUserTracks) {
-      if (familiarTracks.length >= TARGET_FAMILIAR_COUNT) break;
-      const pArtist = extractPrimaryArtist(ut.artist).toLowerCase();
-      if (!familiarArtistsUsed.has(pArtist)) {
+    for (const ut of weightedFamiliarPick) {
+      if (familiarTracks.length >= targetFamiliarCount) break;
+      const pa = extractPrimaryArtist(ut.artist).toLowerCase();
+      if (!familiarArtistsUsed.has(pa)) {
         familiarTracks.push(ut);
-        familiarArtistsUsed.add(pArtist);
+        familiarArtistsUsed.add(pa);
       }
     }
-    for (const ut of shuffledUserTracks) {
-      if (familiarTracks.length >= TARGET_FAMILIAR_COUNT) break;
+    for (const ut of weightedFamiliarPick) {
+      if (familiarTracks.length >= targetFamiliarCount) break;
       if (!familiarTracks.some(f => f.id === ut.id)) {
         familiarTracks.push(ut);
       }
     }
 
-    // 2. Pick 5-8 recurring discovery tracks from history (User requested: "5-8 повторяются")
-    // Sourced from daily_mix_history 2 to 14 days ago, excluding yesterday so yesterday's mix never clones!
-    const targetRecurrentCount = Math.floor(Math.random() * 4) + 5; // 5, 6, 7 or 8 tracks
+    // 2. Qualified Recurrent tracks (ONLY songs the user actually listened through >= 60% in prior mixes!)
+    const maxRecurrentCount = Math.min(6, Math.max(3, Math.round((TARGET_MIX_SIZE - familiarTracks.length) * 0.25)));
     const recurrentPool = getRecurrentCandidatesForCategory(
       userId,
       catKey,
       today,
       ownedTrackKeys,
-      isBlacklisted
+      isBlacklisted,
+      trackStats
     );
 
     const recurrentTracks: SpotifyTrack[] = [];
     const recurrentArtistsUsed = new Set<string>();
-
     for (const rec of recurrentPool) {
-      if (recurrentTracks.length >= targetRecurrentCount) break;
+      if (recurrentTracks.length >= maxRecurrentCount) break;
       const pa = extractPrimaryArtist(rec.artist).toLowerCase();
-      if (recurrentArtistsUsed.has(pa)) continue; // max 1 per artist for diversity
+      if (recurrentArtistsUsed.has(pa)) continue;
+      if (isJunkTrackVersion(rec.title, rec.album, rec.duration_ms, versionFilterOpts)) continue;
       recurrentTracks.push(rec);
       recurrentArtistsUsed.add(pa);
     }
 
-    // 3. All remaining tracks are completely FRESH discoveries (User: "и все остальные новые")
-    // E.g. 25 - 3 - 6 = 16 fresh tracks
-    const TARGET_FRESH_COUNT = TARGET_MIX_SIZE - familiarTracks.length - recurrentTracks.length;
+    const TARGET_FRESH_COUNT = Math.max(0, TARGET_MIX_SIZE - familiarTracks.length - recurrentTracks.length);
 
-    const freshCandidates: SpotifyTrack[] = [];
-    const usedTrackKeys = new Set<string>(ownedTrackKeys);
-    for (const ft of familiarTracks) {
-      usedTrackKeys.add(normalizeTrackKey(ft.artist, ft.title));
-    }
-    for (const rt of recurrentTracks) {
-      usedTrackKeys.add(normalizeTrackKey(rt.artist, rt.title));
-    }
+    // Track exclusions for fresh discovery candidates
+    const excludedKeys = new Set<string>(ownedTrackKeys);
+    for (const ft of familiarTracks) excludedKeys.add(normalizeTrackKey(ft.artist, ft.title));
+    for (const rt of recurrentTracks) excludedKeys.add(normalizeTrackKey(rt.artist, rt.title));
 
-    const artistCountInMix = new Map<string, number>();
-    for (const ft of familiarTracks) {
-      const pa = extractPrimaryArtist(ft.artist).toLowerCase();
-      artistCountInMix.set(pa, (artistCountInMix.get(pa) || 0) + 1);
-    }
-    for (const rt of recurrentTracks) {
-      const pa = extractPrimaryArtist(rt.artist).toLowerCase();
-      artistCountInMix.set(pa, (artistCountInMix.get(pa) || 0) + 1);
-    }
-
-    let maxTracksPerArtist = 1; // Strict 1 track per artist initially for maximum diversity!
-    const recentHistoryKeys = getRecentDailyMixHistoryKeys(userId, 14);
-
-    const canAddCandidate = (cand: SpotifyTrack): boolean => {
+    const isEligibleFreshCandidate = (cand: CandidateTrack): boolean => {
       if (!cand.title || !cand.artist) return false;
       const pa = extractPrimaryArtist(cand.artist).toLowerCase();
 
-      // 1. Cover / Remake filter: reject explicit cover keywords
-      if (/\b(cover|rock cover|metal cover|acoustic cover|tribute|караоке|кавер|remake)\b/i.test(cand.title) ||
-          /\b(cover|rock cover|metal cover|acoustic cover|tribute|караоке|кавер|remake)\b/i.test(cand.album || '')) {
+      if (isJunkTrackVersion(cand.title, cand.album, cand.duration_ms, versionFilterOpts)) {
         return false;
       }
 
-      // 2. Reject duplicate song title by a different artist if user already owns it
-      // (Prevents unwanted remakes/covers of library hits like Adele - Set Fire to the Rain)
+      // Reject remake/cover of a song title already owned by a different artist
       const cleanCandTitle = (cand.title || '').toLowerCase().replace(/\s*[\(\[].*?[\)\]]/g, '').trim();
       if (cleanCandTitle.length >= 4 && ownedTitleToArtists.has(cleanCandTitle)) {
         const owners = ownedTitleToArtists.get(cleanCandTitle)!;
-        if (!owners.has(pa)) {
-          return false;
-        }
+        if (!owners.has(pa)) return false;
       }
 
-      // 3. Known cover-band pop rework filter in rock / metal / alternative mixes:
+      // Known rock cover-band pop rework guard
       if (catKey === 'rock' || catKey === 'classic_rock') {
         if (/^(no resolve|fame on fire|our last night|leo moracchioli|punk goes pop|goblins from mars)$/i.test(pa)) {
-          if (/set fire to the rain|easy on me|someone you loved|stay|counting stars|hello|rolling in the deep|shape of you|bad guy|blank space|drivers license|industry baby|as it was|anti-hero|flowers|unstoppable/i.test(cleanCandTitle)) {
+          if (/set fire to the rain|easy on me|someone you loved|stay|counting stars|hello|rolling in the deep|shape of you|bad guy|blank space|drivers license|industry baby|as it was|anti-hero|flowers|unstoppable|surface pressure/i.test(cleanCandTitle)) {
             return false;
           }
         }
       }
 
-      // Never allow a Classic Rock anchor in Modern Rock mix or vice versa
-      if (catKey === 'rock' && CLASSIC_ROCK_ANCHORS.has(pa)) return false;
-      if (catKey === 'classic_rock' && MODERN_ROCK_ANCHORS.has(pa)) return false;
+      // Anchor separation guards
+      if (catKey === 'rock' && (CLASSIC_ROCK_ANCHORS.has(pa) || RETRO_POP_ANCHORS.has(pa))) return false;
+      if (catKey === 'classic_rock' && (MODERN_ROCK_ANCHORS.has(pa) || RETRO_POP_ANCHORS.has(pa))) return false;
+      if (catKey === 'pop' && (RETRO_POP_ANCHORS.has(pa) || CLASSIC_ROCK_ANCHORS.has(pa))) return false;
+      if (catKey === 'retro_pop' && MODERN_ROCK_ANCHORS.has(pa)) return false;
 
-      // Reject incompatible cross-genre collabs
+      // Language / CIS guard
+      const candHasCyr = hasCyrillic(cand.artist) || hasCyrillic(cand.title);
+      if (!isCisCluster && candHasCyr) return false;
+      if (isCisCluster && !candHasCyr) {
+        // Allow Latin-named CIS artists only if they are already classified as CIS in metadata
+        const cachedMeta = metadataByArtist.get(pa);
+        if (cachedMeta && cachedMeta.category !== 'hiphop_ru' && cachedMeta.category !== 'pop_ru') {
+          return false;
+        }
+      }
+
+      // Reject obvious cross-genre collabs in rock
       if (catKey === 'rock' || catKey === 'classic_rock') {
-        if (/pitbull|flo rida|cardi b|nicki minaj|drake|travis scott|kanye|gucci mane/i.test(pa)) return false;
-        if (/backstreet boys|\*nsync|westlife|spice girls/i.test(pa)) return false;
+        if (/pitbull|flo rida|cardi b|nicki minaj|drake|travis scott|kanye|gucci mane|backstreet boys|\*nsync|westlife|spice girls/i.test(pa)) {
+          return false;
+        }
       }
 
       const tKey = normalizeTrackKey(cand.artist, cand.title);
-      if (usedTrackKeys.has(tKey)) return false;
-      if (recentHistoryKeys.has(tKey)) return false; // Exclude tracks from last 14 days!
+      if (excludedKeys.has(tKey)) return false;
+      if (recentHistoryKeys.has(tKey)) return false;
       if (cand.id && ownedSpotifyIds.has(cand.id)) return false;
       if (isBlacklisted(cand.artist, cand.title, cand.id)) return false;
-      if ((artistCountInMix.get(pa) || 0) >= maxTracksPerArtist) return false;
       return true;
     };
 
-    const addCandidate = (cand: SpotifyTrack) => {
+    // ----------------- UNIFIED MULTI-SOURCE SCORING POOL -----------------
+    const candidatePool = new Map<string, ScoredDiscoveryCandidate>();
+
+    const upsertDiscoveryCandidate = (
+      cand: CandidateTrack,
+      sourceTag: string,
+      basePoints: number,
+      categoryVerified = true
+    ) => {
+      if (!isEligibleFreshCandidate(cand)) return;
       const tKey = normalizeTrackKey(cand.artist, cand.title);
-      usedTrackKeys.add(tKey);
       const pa = extractPrimaryArtist(cand.artist).toLowerCase();
-      artistCountInMix.set(pa, (artistCountInMix.get(pa) || 0) + 1);
-      freshCandidates.push(cand);
+
+      const existing = candidatePool.get(tKey);
+      if (existing) {
+        existing.sources.add(sourceTag);
+        existing.seedHits++;
+        existing.score += Math.min(22, basePoints * 0.4);
+        existing.categoryVerified = existing.categoryVerified || categoryVerified;
+        // Prefer richer Deezer metadata (cover + rank) if replacing a Last.fm stub
+        if (!existing.track.cover_url && cand.cover_url) {
+          existing.track = { ...existing.track, ...cand };
+        } else if ((cand.rank || 0) > (existing.track.rank || 0)) {
+          existing.track.rank = cand.rank;
+        }
+      } else {
+        candidatePool.set(tKey, {
+          track: cand,
+          primaryArtist: pa,
+          trackKey: tKey,
+          score: basePoints,
+          sources: new Set([sourceTag]),
+          seedHits: 1,
+          categoryVerified
+        });
+      }
     };
 
-    // Stage A: Unheard tracks from seed artists in this category
-    // Rotate seeds from top 25 so different bands lead each day
-    const topCandidateSeeds = rankedClusterArtists.slice(0, 25);
-    const seedArtistsPool = [...topCandidateSeeds].sort(() => Math.random() - 0.5).slice(0, 10);
-
-    const seedTrackLists = await Promise.all(
-      seedArtistsPool.map(sa => fetchArtistCandidateTracks(sa.displayName, sa.meta.deezer_id))
+    // Weighted selection of seed artists: top engaged favorites lead, with mild rotation
+    const topPoolCandidates = rankedClusterArtists.slice(0, 22);
+    const seedArtistsPool = weightedSample(
+      topPoolCandidates,
+      (a) => Math.pow(a.engagementScore, 1.35),
+      Math.min(8, topPoolCandidates.length)
     );
+    // Guarantee the #1 most engaged artist in this cluster is always among seeds
+    if (rankedClusterArtists[0] && !seedArtistsPool.some(s => s.key === rankedClusterArtists[0].key)) {
+      seedArtistsPool.pop();
+      seedArtistsPool.unshift(rankedClusterArtists[0]);
+    }
 
-    for (const trackList of seedTrackLists) {
-      const shuffled = shuffleCandidatesWithVariety(trackList);
-      for (const cand of shuffled) {
-        if (freshCandidates.length >= Math.ceil(TARGET_FRESH_COUNT * 0.45)) break;
-        if (canAddCandidate(cand)) {
-          addCandidate(cand);
-          break; // max 1 initially
+    // Signal 1: Seed artists' unheard top tracks (rank-sorted top 12)
+    const seedTrackLists = await Promise.all(
+      seedArtistsPool.map(sa => fetchArtistCandidateTracks(sa.displayName, sa.meta.deezer_id, 12))
+    );
+    seedTrackLists.forEach((trackList, sIdx) => {
+      const sa = seedArtistsPool[sIdx];
+      const engBonus = Math.min(18, sa.engagementScore * 0.5);
+      const maxRank = Math.max(1, ...trackList.map(t => t.rank || 0));
+      for (const cand of trackList) {
+        const rankBonus = cand.rank ? Math.round((cand.rank / maxRank) * 14) : 5;
+        upsertDiscoveryCandidate(cand, 'seed_top', 46 + engBonus + rankBonus, true);
+      }
+    });
+
+    // Signal 2: Deezer Artist Radio (/artist/{id}/radio) for top 5 engaged seed artists
+    const radioSeeds = seedArtistsPool.filter(sa => Boolean(sa.meta.deezer_id)).slice(0, 5);
+    const radioTrackLists = await Promise.all(
+      radioSeeds.map(sa => fetchDeezerArtistRadioTracks(sa.meta.deezer_id!, 25))
+    );
+    const radioArtistNames = new Set<string>();
+    for (const rList of radioTrackLists) {
+      for (const cand of rList) {
+        const pa = extractPrimaryArtist(cand.artist).toLowerCase();
+        if (!coreArtistKeys.has(pa)) radioArtistNames.add(pa);
+      }
+    }
+
+    // Fast category lookup from DB cache for radio artists (avoid blowing up API calls)
+    const cachedRadioMeta = new Map<string, ArtistMetadataRecord>();
+    if (radioArtistNames.size > 0) {
+      const namesArr = Array.from(radioArtistNames).slice(0, 150);
+      const ph = namesArr.map(() => '?').join(',');
+      try {
+        const rows = db.prepare(`SELECT * FROM artist_metadata WHERE artist_name IN (${ph})`).all(...namesArr) as any[];
+        for (const r of rows) {
+          cachedRadioMeta.set(r.artist_name, {
+            artist_name: r.artist_name,
+            spotify_id: r.spotify_id,
+            deezer_id: r.deezer_id,
+            genres: JSON.parse(r.genres || '[]'),
+            category: r.category,
+            related_artists: JSON.parse(r.related_artists || '[]'),
+            cover_url: r.cover_url
+          });
+        }
+      } catch (_) {}
+    }
+
+    for (const rList of radioTrackLists) {
+      const maxRank = Math.max(1, ...rList.map(t => t.rank || 0));
+      for (const cand of rList) {
+        const pa = extractPrimaryArtist(cand.artist).toLowerCase();
+        const rMeta = cachedRadioMeta.get(pa);
+        // Reject if cached metadata clearly puts this artist in an incompatible category
+        if (rMeta?.category && rMeta.category !== catKey) {
+          continue;
+        }
+        const rankBonus = cand.rank ? Math.round((cand.rank / maxRank) * 12) : 4;
+        upsertDiscoveryCandidate(cand, 'deezer_radio', 50 + rankBonus, Boolean(rMeta?.category === catKey || coreArtistKeys.has(pa)));
+      }
+    }
+
+    // Signal 3: Last.fm track.getSimilar & artist.getSimilar (when LASTFM_API_KEY is configured)
+    const lastFmSimilarArtistMap = new Map<string, { name: string; score: number; hits: number }>();
+
+    if (lastFmEnabled) {
+      // Top 6 highest-engaged user tracks in this cluster -> track.getSimilar
+      const topSeedTracks = [...cluster.userTracks]
+        .sort((a, b) => (b.engagementScore || 0) - (a.engagementScore || 0))
+        .slice(0, 6);
+
+      const lfmTrackLists = await Promise.all(
+        topSeedTracks.map(st => fetchLastFmSimilarTracks(extractPrimaryArtist(st.artist), st.title, 20))
+      );
+
+      const rawLfmTrackAgg = new Map<string, { artist: string; title: string; totalMatch: number; hits: number }>();
+      for (const list of lfmTrackLists) {
+        for (const item of list) {
+          const tKey = normalizeTrackKey(item.artist, item.title);
+          if (excludedKeys.has(tKey) || recentHistoryKeys.has(tKey)) continue;
+          const prev = rawLfmTrackAgg.get(tKey);
+          if (prev) {
+            prev.totalMatch += item.match;
+            prev.hits++;
+          } else {
+            rawLfmTrackAgg.set(tKey, {
+              artist: item.artist,
+              title: item.title,
+              totalMatch: item.match,
+              hits: 1
+            });
+          }
+        }
+      }
+
+      // Enrich top 16 Last.fm track recommendations via Deezer search in small batches
+      const topLfmTracks = Array.from(rawLfmTrackAgg.values())
+        .sort((a, b) => (b.hits * 0.6 + b.totalMatch) - (a.hits * 0.6 + a.totalMatch))
+        .slice(0, 16);
+
+      for (let i = 0; i < topLfmTracks.length; i += 4) {
+        const batch = topLfmTracks.slice(i, i + 4);
+        const enriched = await Promise.all(
+          batch.map(item => enrichTrackViaDeezerSearch(item.artist, item.title))
+        );
+        enriched.forEach((cand, bIdx) => {
+          if (!cand) return;
+          const src = batch[bIdx];
+          const avgMatch = src.totalMatch / Math.max(1, src.hits);
+          const pts = 58 + avgMatch * 36 + Math.min(30, (src.hits - 1) * 16);
+          upsertDiscoveryCandidate(cand, 'lastfm_track', pts, true);
+        });
+      }
+
+      // Top 5 engaged seed artists -> artist.getSimilar
+      const lfmArtistLists = await Promise.all(
+        seedArtistsPool.slice(0, 5).map(sa => fetchLastFmSimilarArtists(sa.displayName, 15))
+      );
+      for (const aList of lfmArtistLists) {
+        for (const item of aList) {
+          const aKey = extractPrimaryArtist(item.name).toLowerCase().trim();
+          if (!aKey || coreArtistKeys.has(aKey)) continue;
+          const prev = lastFmSimilarArtistMap.get(aKey);
+          if (prev) {
+            prev.score += item.match;
+            prev.hits++;
+          } else {
+            lastFmSimilarArtistMap.set(aKey, { name: item.name, score: item.match, hits: 1 });
+          }
         }
       }
     }
 
-    // Stage B: Tracks from Related Artists verified by BOTH Category AND Graph Overlap
+    // Signal 4: Related Artists (Deezer related + Last.fm similar artists consensus, verified by Category & Graph)
     const relatedRecommendationCount = new Map<string, number>();
     const clusterNeighborhood = new Set<string>(cluster.artists.map(a => a.key));
 
@@ -1571,106 +2249,160 @@ async function generateDailyMixesInternal(userId: number, today: string): Promis
       }
     }
 
-    const relatedPool: { name: string; deezer_id?: number; cover_url?: string; recCount: number }[] = [];
-    const seenRelated = new Set<string>(cluster.artists.map(a => a.key));
+    const relatedPoolMap = new Map<string, {
+      name: string;
+      deezer_id?: number;
+      recCount: number;
+      lfmScore: number;
+      fromBoth: boolean;
+    }>();
 
     for (const sa of seedArtistsPool) {
       for (const rel of sa.meta.related_artists || []) {
         const rKey = rel.name.toLowerCase().trim();
-        if (!seenRelated.has(rKey)) {
-          seenRelated.add(rKey);
-          relatedPool.push({
-            ...rel,
-            recCount: relatedRecommendationCount.get(rKey) || 1
+        if (coreArtistKeys.has(rKey)) continue;
+        const lfm = lastFmSimilarArtistMap.get(rKey);
+        if (!relatedPoolMap.has(rKey)) {
+          relatedPoolMap.set(rKey, {
+            name: rel.name,
+            deezer_id: rel.deezer_id,
+            recCount: relatedRecommendationCount.get(rKey) || 1,
+            lfmScore: lfm ? lfm.score + lfm.hits * 0.5 : 0,
+            fromBoth: Boolean(lfm)
           });
         }
       }
     }
 
-    const sortedRelated = relatedPool
-      .sort((a, b) => (b.recCount + Math.random() * 0.8) - (a.recCount + Math.random() * 0.8))
-      .slice(0, 30);
+    // Also include top Last.fm similar artists not yet in Deezer related
+    for (const [aKey, lfm] of lastFmSimilarArtistMap.entries()) {
+      if (coreArtistKeys.has(aKey) || relatedPoolMap.has(aKey)) continue;
+      relatedPoolMap.set(aKey, {
+        name: lfm.name,
+        recCount: lfm.hits,
+        lfmScore: lfm.score + lfm.hits * 0.6,
+        fromBoth: false
+      });
+    }
 
-    const relatedTrackLists: SpotifyTrack[][] = [];
+    const sortedRelated = Array.from(relatedPoolMap.values())
+      .sort((a, b) => {
+        const sA = (a.fromBoth ? 5 : 0) + a.recCount * 1.4 + a.lfmScore * 2.2 + Math.random() * 0.8;
+        const sB = (b.fromBoth ? 5 : 0) + b.recCount * 1.4 + b.lfmScore * 2.2 + Math.random() * 0.8;
+        return sB - sA;
+      })
+      .slice(0, 20);
+
     for (let rIdx = 0; rIdx < sortedRelated.length; rIdx += 5) {
-      if (freshCandidates.length >= TARGET_FRESH_COUNT) break;
       const rBatch = sortedRelated.slice(rIdx, rIdx + 5);
-
       const batchResults = await Promise.all(
         rBatch.map(async (rel) => {
           const relKey = rel.name.toLowerCase().trim();
-          if (catKey === 'rock' && CLASSIC_ROCK_ANCHORS.has(relKey)) return [];
-          if (catKey === 'classic_rock' && MODERN_ROCK_ANCHORS.has(relKey)) return [];
+          if (catKey === 'rock' && (CLASSIC_ROCK_ANCHORS.has(relKey) || RETRO_POP_ANCHORS.has(relKey))) return null;
+          if (catKey === 'classic_rock' && (MODERN_ROCK_ANCHORS.has(relKey) || RETRO_POP_ANCHORS.has(relKey))) return null;
+          if (catKey === 'pop' && RETRO_POP_ANCHORS.has(relKey)) return null;
 
           const relMeta = await resolveArtistMetadata(rel.name);
           if (relMeta.category !== catKey) {
-            return [];
+            return null;
           }
 
           const candNeighbors = (relMeta.related_artists || []).map(r => r.name.toLowerCase().trim());
           let graphOverlap = 0;
           for (const cn of candNeighbors) {
-            if (clusterNeighborhood.has(cn)) {
-              graphOverlap++;
-            }
+            if (clusterNeighborhood.has(cn)) graphOverlap++;
           }
 
-          if (graphOverlap === 0 && rel.recCount < 2 && cluster.artists.length >= 2) {
-            return [];
+          if (graphOverlap === 0 && rel.recCount < 2 && !rel.fromBoth && rel.lfmScore < 0.7 && cluster.artists.length >= 2) {
+            return null;
           }
 
-          return await fetchArtistCandidateTracks(rel.name, rel.deezer_id || relMeta.deezer_id);
+          // Genre tag overlap bonus
+          let genreMatches = 0;
+          for (const g of relMeta.genres || []) {
+            if (clusterGenreTokens.has(g)) genreMatches++;
+          }
+
+          const tracks = await fetchArtistCandidateTracks(rel.name, rel.deezer_id || relMeta.deezer_id, 10);
+          return { rel, tracks, genreMatches };
         })
       );
 
-      for (const trackList of batchResults) {
-        if (trackList.length > 0) relatedTrackLists.push(trackList);
-        const shuffled = shuffleCandidatesWithVariety(trackList);
-        for (const cand of shuffled) {
-          if (freshCandidates.length >= TARGET_FRESH_COUNT) break;
-          if (canAddCandidate(cand)) {
-            addCandidate(cand);
-            break; // max 1 initially
+      for (const res of batchResults) {
+        if (!res || res.tracks.length === 0) continue;
+        const maxRank = Math.max(1, ...res.tracks.map(t => t.rank || 0));
+        for (const cand of res.tracks) {
+          const rankBonus = cand.rank ? Math.round((cand.rank / maxRank) * 12) : 4;
+          const consensusBonus = Math.min(24, res.rel.recCount * 8) + (res.rel.fromBoth ? 22 : 0) + Math.min(15, res.genreMatches * 5);
+          const srcTag = res.rel.fromBoth ? 'deezer_related' : (res.rel.lfmScore > 0 && !res.rel.deezer_id ? 'lastfm_artist' : 'deezer_related');
+          upsertDiscoveryCandidate(cand, srcTag, 42 + consensusBonus + rankBonus, true);
+          if (res.rel.fromBoth) {
+            const entry = candidatePool.get(normalizeTrackKey(cand.artist, cand.title));
+            if (entry) entry.sources.add('lastfm_artist');
           }
         }
       }
     }
 
-    // Stage C: If still below TARGET_FRESH_COUNT, expand artist cap to 2 tracks
-    if (freshCandidates.length < TARGET_FRESH_COUNT) {
-      maxTracksPerArtist = 2;
-      for (const trackList of [...seedTrackLists, ...relatedTrackLists]) {
-        const shuffled = shuffleCandidatesWithVariety(trackList);
-        for (const cand of shuffled) {
-          if (freshCandidates.length >= TARGET_FRESH_COUNT) break;
-          if (canAddCandidate(cand)) {
-            addCandidate(cand);
-          }
-        }
+    // Apply cross-source consensus bonus & Last.fm artist boost to all candidates in unified pool
+    const scoredList: { item: ScoredDiscoveryCandidate; finalScore: number }[] = [];
+    for (const item of candidatePool.values()) {
+      let s = item.score;
+
+      const lfmArt = lastFmSimilarArtistMap.get(item.primaryArtist);
+      if (lfmArt) {
+        item.sources.add('lastfm_artist');
+        s += Math.min(24, lfmArt.score * 15 + lfmArt.hits * 5);
       }
+
+      // Multi-source agreement bonus (e.g. Last.fm + Deezer Radio + Deezer Related)
+      if (item.sources.size >= 3) {
+        s += 38;
+      } else if (item.sources.size === 2) {
+        s += 24;
+      }
+
+      if (!item.categoryVerified) {
+        s -= 14;
+      }
+
+      // Controlled daily variety jitter
+      const finalScore = s + Math.random() * 12;
+      scoredList.push({ item, finalScore });
     }
 
-    // Stage D: If STILL below TARGET_FRESH_COUNT, fetch genre fallback tracks
-    let fallbackTracks: SpotifyTrack[] = [];
-    if (freshCandidates.length < TARGET_FRESH_COUNT) {
-      maxTracksPerArtist = 3;
-      fallbackTracks = await fetchGenreFallbackTracks(catKey);
-      const shuffled = [...fallbackTracks].sort(() => Math.random() - 0.5);
-      for (const cand of shuffled) {
-        if (freshCandidates.length >= TARGET_FRESH_COUNT) break;
-        if (canAddCandidate(cand)) {
-          addCandidate(cand);
-        }
-      }
+    scoredList.sort((a, b) => b.finalScore - a.finalScore);
+
+    // Select TARGET_FRESH_COUNT tracks with strict artist variety (pass 1: max 1/artist, pass 2: max 2/artist)
+    const finalNewTracks: CandidateTrack[] = [];
+    const artistCountInMix = new Map<string, number>();
+    for (const ft of familiarTracks) {
+      const pa = extractPrimaryArtist(ft.artist).toLowerCase();
+      artistCountInMix.set(pa, (artistCountInMix.get(pa) || 0) + 1);
+    }
+    for (const rt of recurrentTracks) {
+      const pa = extractPrimaryArtist(rt.artist).toLowerCase();
+      artistCountInMix.set(pa, (artistCountInMix.get(pa) || 0) + 1);
     }
 
-    const finalNewTracks = freshCandidates.slice(0, TARGET_FRESH_COUNT);
+    const pickedNewKeys = new Set<string>();
+    const pickPass = (maxPerArtist: number) => {
+      for (const { item } of scoredList) {
+        if (finalNewTracks.length >= TARGET_FRESH_COUNT) break;
+        if (pickedNewKeys.has(item.trackKey)) continue;
+        if ((artistCountInMix.get(item.primaryArtist) || 0) >= maxPerArtist) continue;
+        pickedNewKeys.add(item.trackKey);
+        artistCountInMix.set(item.primaryArtist, (artistCountInMix.get(item.primaryArtist) || 0) + 1);
+        finalNewTracks.push(item.track);
+      }
+    };
 
-    // 4. Assemble the final 25 unique, non-blacklisted tracks with balanced slots
-    // Position 0 is ALWAYS familiar (0 ms instant play)
-    // Familiar: 2-3 tracks (pos 0, pos 12, pos 24)
-    // Recurrent: 5-8 tracks spaced across the playlist
-    // Fresh discoveries: fill all remaining positions!
+    pickPass(1);
+    if (finalNewTracks.length < TARGET_FRESH_COUNT) {
+      pickPass(2);
+    }
+
+    // 4. Assemble final 25 slots evenly spaced (pos 0 is ALWAYS a familiar favorite for 0 ms instant play!)
     const mixSlots: ({ type: 'familiar' | 'recurrent' | 'new'; track: any } | null)[] = new Array(TARGET_MIX_SIZE).fill(null);
     const placedTrackKeys = new Set<string>();
 
@@ -1685,17 +2417,28 @@ async function generateDailyMixesInternal(userId: number, today: string): Promis
       return true;
     };
 
-    if (familiarTracks.length > 0) tryPlaceSlot(0, 'familiar', familiarTracks[0]);
-    if (familiarTracks.length > 1) tryPlaceSlot(12, 'familiar', familiarTracks[1]);
-    if (familiarTracks.length > 2) tryPlaceSlot(24, 'familiar', familiarTracks[2]);
-
-    const recurrentSlots = [3, 7, 10, 15, 18, 21, 5, 23];
-    let rI = 0;
-    for (const pos of recurrentSlots) {
-      while (rI < recurrentTracks.length && !tryPlaceSlot(pos, 'recurrent', recurrentTracks[rI])) {
-        rI++;
+    // Evenly distribute familiar tracks starting at slot 0
+    if (familiarTracks.length > 0) {
+      const step = familiarTracks.length > 1
+        ? (TARGET_MIX_SIZE - 1) / (familiarTracks.length - 1)
+        : 0;
+      for (let i = 0; i < familiarTracks.length; i++) {
+        const targetPos = i === 0 ? 0 : Math.min(TARGET_MIX_SIZE - 1, Math.round(i * step));
+        if (!tryPlaceSlot(targetPos, 'familiar', familiarTracks[i])) {
+          const fallbackPos = mixSlots.findIndex(s => s === null);
+          if (fallbackPos !== -1) tryPlaceSlot(fallbackPos, 'familiar', familiarTracks[i]);
+        }
       }
-      if (mixSlots[pos]) rI++;
+    }
+
+    // Space recurrent tracks cleanly across remaining slots
+    const recurrentCandidateSlots = [3, 7, 11, 15, 19, 22, 5, 17, 9, 21];
+    let rI = 0;
+    for (const pos of recurrentCandidateSlots) {
+      if (rI >= recurrentTracks.length) break;
+      if (!mixSlots[pos]) {
+        if (tryPlaceSlot(pos, 'recurrent', recurrentTracks[rI])) rI++;
+      }
     }
     while (rI < recurrentTracks.length) {
       const emptyPos = mixSlots.findIndex(s => s === null);
@@ -1703,8 +2446,17 @@ async function generateDailyMixesInternal(userId: number, today: string): Promis
       tryPlaceSlot(emptyPos, 'recurrent', recurrentTracks[rI++]);
     }
 
-    // Build deduplicated extra pool (unused recurrents -> leftover related/seed/fallback tracks -> extra user tracks)
-    // Used both to fill any remaining empty slots up to 25 AND as reserve tracks if any download fails.
+    // Fill remaining slots with top scored fresh discoveries
+    let nI = 0;
+    for (let pos = 0; pos < TARGET_MIX_SIZE; pos++) {
+      if (!mixSlots[pos]) {
+        while (nI < finalNewTracks.length) {
+          if (tryPlaceSlot(pos, 'new', finalNewTracks[nI++])) break;
+        }
+      }
+    }
+
+    // Build extra pool from remaining high-scoring candidates + user cluster tracks (NO blind genre fallback!)
     const extraPool: { type: 'familiar' | 'recurrent' | 'new'; track: any }[] = [];
     const extraSeenKeys = new Set<string>(placedTrackKeys);
 
@@ -1717,43 +2469,19 @@ async function generateDailyMixesInternal(userId: number, today: string): Promis
       extraPool.push({ type, track: cand });
     };
 
-    let nI = 0;
-    for (let pos = 0; pos < TARGET_MIX_SIZE; pos++) {
-      if (!mixSlots[pos]) {
-        while (nI < finalNewTracks.length) {
-          const placed = tryPlaceSlot(pos, 'new', finalNewTracks[nI++]);
-          if (placed) break;
-        }
-      }
+    for (const { item } of scoredList) {
+      if (extraPool.length >= 20) break;
+      pushExtra('new', item.track);
     }
-
-    // Populate extraPool from already-fetched candidates (no extra network calls)
     for (const rec of recurrentPool) {
+      if (extraPool.length >= 25) break;
       pushExtra('recurrent', rec);
     }
-    for (const list of [...relatedTrackLists, ...seedTrackLists]) {
-      for (const cand of shuffleCandidatesWithVariety(list)) {
-        const pa = extractPrimaryArtist(cand.artist).toLowerCase();
-        if (catKey === 'rock' && CLASSIC_ROCK_ANCHORS.has(pa)) continue;
-        if (catKey === 'classic_rock' && MODERN_ROCK_ANCHORS.has(pa)) continue;
-        if (/\b(cover|rock cover|metal cover|acoustic cover|tribute|караоке|кавер|remake)\b/i.test(cand.title)) continue;
-        if (ownedTrackKeys.has(normalizeTrackKey(cand.artist, cand.title))) continue;
-        pushExtra('new', cand);
-        if (extraPool.length >= 25) break;
-      }
-      if (extraPool.length >= 25) break;
-    }
-    for (const cand of fallbackTracks) {
-      if (ownedTrackKeys.has(normalizeTrackKey(cand.artist, cand.title))) continue;
-      pushExtra('new', cand);
-      if (extraPool.length >= 30) break;
-    }
-    for (const ut of shuffledUserTracks) {
-      pushExtra('familiar', ut);
+    for (const ut of eligibleUserTracks) {
       if (extraPool.length >= 35) break;
+      pushExtra('familiar', ut);
     }
 
-    // Fill any remaining empty slots (if finalNewTracks was short) from extraPool without duplicates
     let eI = 0;
     for (let pos = 0; pos < TARGET_MIX_SIZE; pos++) {
       if (!mixSlots[pos]) {
@@ -1764,7 +2492,6 @@ async function generateDailyMixesInternal(userId: number, today: string): Promis
       }
     }
 
-    // Remaining items in extraPool become reserve tracks for downloader backfill (up to 10 tracks)
     const reserveTracks: SpotifyTrack[] = extraPool
       .slice(eI, eI + 10)
       .map(e => ({
@@ -1776,7 +2503,7 @@ async function generateDailyMixesInternal(userId: number, today: string): Promis
         cover_url: e.track.cover_url || ''
       }));
 
-    let finalMixItems: { type: 'familiar' | 'recurrent' | 'new'; track: any; position: number }[] = [];
+    const finalMixItems: { type: 'familiar' | 'recurrent' | 'new'; track: any; position: number }[] = [];
     let currentPos = 0;
     for (let i = 0; i < TARGET_MIX_SIZE; i++) {
       if (mixSlots[i]) {
@@ -1788,7 +2515,6 @@ async function generateDailyMixesInternal(userId: number, today: string): Promis
       }
     }
 
-    // Prepare discovery tracks for daily_mix_history
     const discoveryTracksToRecord = finalMixItems
       .filter(item => item.type === 'recurrent' || item.type === 'new')
       .map(item => item.track);
@@ -1812,12 +2538,12 @@ async function generateDailyMixesInternal(userId: number, today: string): Promis
         seedNames,
         finalMixItems,
         reserveTracks,
-        discoveryTracksToRecord,
+        discoveryTracksToRecord
       });
     }
   }
 
-  // If preparation produced no mixes (e.g. external API outage), preserve existing Daily Mixes!
+  // Preserve existing Daily Mixes if preparation produced none (e.g. network outage)
   if (preparedMixes.length === 0) {
     const existingFallback: any[] = db.prepare(`
       SELECT p.*,
@@ -1829,7 +2555,7 @@ async function generateDailyMixesInternal(userId: number, today: string): Promis
     return existingFallback.map(enrichDailyMixRow);
   }
 
-  // Now that all new mixes are prepared, atomically replace old Daily Mixes in DB
+  // Atomically replace old Daily Mixes in DB
   const oldMixes: any[] = db.prepare(`
     SELECT id FROM playlists WHERE user_id = ? AND is_daily_mix = 1
   `).all(userId);
@@ -1865,7 +2591,7 @@ async function generateDailyMixesInternal(userId: number, today: string): Promis
       pm.mixNumber,
       today,
       JSON.stringify(pm.seedNames),
-      JSON.stringify([]) // will be updated with tracksToDownload
+      JSON.stringify([])
     );
 
     const mixPlaylistId = Number(insertRes.lastInsertRowid);
@@ -1913,7 +2639,6 @@ async function generateDailyMixesInternal(userId: number, today: string): Promis
     db.prepare('UPDATE playlists SET daily_mix_tracks_json = ? WHERE id = ?')
       .run(JSON.stringify(tracksToDownload), mixPlaylistId);
 
-    // Queue full background pre-download for all new tracks in the Daily Mix
     if (tracksToDownload.length > 0) {
       const jobId = `dm_${mixPlaylistId}_${Date.now().toString(36)}`;
       db.prepare(`
@@ -1943,7 +2668,6 @@ async function generateDailyMixesInternal(userId: number, today: string): Promis
     }
   }
 
-  // Clean up orphan tracks from old mixes ONLY AFTER new mixes are created and linked
   if (oldMixes.length > 0) {
     cleanupOrphanDailyMixTracks();
   }
@@ -1971,7 +2695,6 @@ export function saveDailyMixAsPlaylist(userId: number, mixPlaylistId: number): {
     .trim();
   const newName = `${baseName} (${dateLabel})`;
 
-  // If user already saved this daily mix today, return existing without creating duplicates
   const existing: any = db.prepare('SELECT id, name FROM playlists WHERE user_id = ? AND name = ? AND deleted_at IS NULL').get(userId, newName);
   if (existing) {
     return { id: existing.id, name: existing.name };
@@ -2001,7 +2724,6 @@ export function saveDailyMixAsPlaylist(userId: number, mixPlaylistId: number): {
     insertAllPt(tracks);
   }
 
-  // If there are still pending/in-flight tracks from the Daily Mix, ensure they are also queued for the saved playlist
   if (mix.daily_mix_tracks_json) {
     try {
       const pendingTracks: SpotifyTrack[] = JSON.parse(mix.daily_mix_tracks_json) || [];

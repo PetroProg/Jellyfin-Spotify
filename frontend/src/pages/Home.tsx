@@ -226,8 +226,8 @@ export const Home: React.FC<HomeProps> = ({
                 </h2>
                 <p className="text-[11px] text-cat-subtext0">
                   {t(
-                    'Grouped by your playlist genres • 80% fresh tracks & 20% familiar favorites',
-                    'Разделены по жанрам твоих плейлистов • 80% новых треков и 20% любимой классики'
+                    'Tailored by your listening history, likes & playlist vibes',
+                    'Подобраны по твоим прослушиваниям, лайкам и вайбу плейлистов'
                   )}
                 </p>
               </div>

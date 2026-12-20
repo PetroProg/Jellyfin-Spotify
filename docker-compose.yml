@@ -48,6 +48,7 @@ services:
       - JELLYFIN_API_KEY=${JELLYFIN_API_KEY:-}
       - NOTIFY_PHONE_IP=100.76.188.111
       - JWT_SECRET=${JWT_SECRET:-}
+      - LASTFM_API_KEY=${LASTFM_API_KEY:-}
     depends_on:
       - jellyfin
     healthcheck:

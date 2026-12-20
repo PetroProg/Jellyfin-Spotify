@@ -59,7 +59,18 @@ import { getRecommendations, invalidateUserRecCache } from './recommendations';
 import { getArtistProfile, getArtistPopularTracksPage, getArtistAlbumTracks } from './artistService';
 import { getJellyfinStatus } from './jellyfin';
 import { setupWebSocketSync, broadcastToUser, terminateUserSessions } from './sync';
-import { getOrGenerateDailyMixes, saveDailyMixAsPlaylist } from './dailyMix';
+import {
+  getOrGenerateDailyMixes,
+  saveDailyMixAsPlaylist,
+  getDailyMixPreferences,
+  updateDailyMixPreferences
+} from './dailyMix';
+import {
+  getLastFmStatus,
+  saveLastFmApiKey,
+  deleteLastFmApiKey,
+  testLastFmApiKey
+} from './lastfm';
 import { startNightlyScheduler, getNightlySchedulerStatus, updateNightlySchedule } from './nightlyScheduler';
 import { recordListeningEvent, getListeningReportData, resetListeningStatsVisual } from './listeningStats';
 import { getOrGenerateJwtSecret } from './authSecret';
@@ -1461,6 +1472,96 @@ server.put('/api/daily-mixes/schedule', { preHandler: [(server as any).authentic
   }
   const body = req.body || {};
   return updateNightlySchedule(req.user.id, body);
+});
+
+server.get('/api/daily-mixes/preferences', { preHandler: [(server as any).authenticate] }, async (req: any) => {
+  const userId = req.user.id;
+  const preferences = getDailyMixPreferences(userId);
+  const playlists = db.prepare(`
+    SELECT p.id, p.name, p.cover_url,
+      (SELECT COUNT(*) FROM playlist_tracks pt WHERE pt.playlist_id = p.id) as track_count
+    FROM playlists p
+    WHERE p.user_id = ? AND COALESCE(p.is_daily_mix, 0) = 0 AND p.deleted_at IS NULL
+    ORDER BY track_count DESC, p.created_at DESC
+  `).all(userId);
+
+  const lfmStatus = getLastFmStatus();
+  const userIsAdmin = isAdmin(req);
+
+  return {
+    preferences,
+    playlists,
+    lastfm: userIsAdmin
+      ? lfmStatus
+      : { configured: lfmStatus.configured, source: null, maskedKey: '' }
+  };
+});
+
+server.put('/api/daily-mixes/preferences', { preHandler: [(server as any).authenticate] }, async (req: any, reply: any) => {
+  const limitCheck = consumeRateLimit('dm_prefs:' + req.user.id, 20, 60000);
+  if (limitCheck.blocked) {
+    return reply.status(429).send({ error: `Слишком много запросов на изменение настроек. Подождите ${limitCheck.retryAfterSec || 60} сек.` });
+  }
+  const body = req.body || {};
+  const patch: any = {};
+
+  if (body.noveltyMode !== undefined) {
+    if (!['familiar', 'balanced', 'discovery'].includes(body.noveltyMode)) {
+      return reply.status(400).send({ error: 'Некорректный режим новизны' });
+    }
+    patch.noveltyMode = body.noveltyMode;
+  }
+  if (body.familiarCount !== undefined) {
+    const num = Number(body.familiarCount);
+    if (!Number.isFinite(num) || num < 2 || num > 12) {
+      return reply.status(400).send({ error: 'Количество знакомых треков должно быть от 2 до 12' });
+    }
+    patch.familiarCount = Math.round(num);
+  }
+  if (body.sourcePlaylistIds !== undefined) {
+    if (!Array.isArray(body.sourcePlaylistIds) || body.sourcePlaylistIds.length > 100) {
+      return reply.status(400).send({ error: 'Некорректный список плейлистов-источников' });
+    }
+    patch.sourcePlaylistIds = body.sourcePlaylistIds
+      .map((id: any) => Number(id))
+      .filter((id: number) => Number.isInteger(id) && id > 0);
+  }
+  if (body.includeLiked !== undefined) {
+    patch.includeLiked = Boolean(body.includeLiked);
+  }
+
+  const preferences = updateDailyMixPreferences(req.user.id, patch);
+  return { preferences };
+});
+
+server.post('/api/daily-mixes/lastfm-key', { preHandler: [(server as any).authenticate] }, async (req: any, reply: any) => {
+  if (!isAdmin(req)) {
+    return reply.status(403).send({ error: 'Только администратор может настраивать Last.fm API ключ' });
+  }
+  const limitCheck = consumeRateLimit('dm_lastfm_key:' + req.user.id, 10, 60000);
+  if (limitCheck.blocked) {
+    return reply.status(429).send({ error: `Слишком много попыток. Подождите ${limitCheck.retryAfterSec || 60} сек.` });
+  }
+  const apiKey = typeof req.body?.apiKey === 'string' ? req.body.apiKey.trim() : '';
+  if (!apiKey) {
+    return reply.status(400).send({ error: 'Введите Last.fm API Key' });
+  }
+
+  const test = await testLastFmApiKey(apiKey);
+  if (!test.ok) {
+    return reply.status(400).send({ error: test.error || 'Неверный Last.fm API Key' });
+  }
+
+  saveLastFmApiKey(apiKey);
+  return { success: true, lastfm: getLastFmStatus() };
+});
+
+server.delete('/api/daily-mixes/lastfm-key', { preHandler: [(server as any).authenticate] }, async (req: any, reply: any) => {
+  if (!isAdmin(req)) {
+    return reply.status(403).send({ error: 'Только администратор может удалять Last.fm API ключ' });
+  }
+  deleteLastFmApiKey();
+  return { success: true, lastfm: getLastFmStatus() };
 });
 
 server.post('/api/daily-mixes/refresh', { preHandler: [(server as any).authenticate] }, async (req: any, reply: any) => {

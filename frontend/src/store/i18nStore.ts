@@ -18,12 +18,16 @@ function getInitialLang(): AppLanguage {
 
 const CATEGORY_MAP_RU_TO_EN: Record<string, string> = {
   'Фонк и Wave': 'Phonk & Wave',
+  'Фонк и Бразильский Фанк': 'Phonk & Brazilian Funk',
   'Электроника и Дэнс': 'Electronic & Dance',
   'Рок и Альтернатива': 'Rock & Alternative',
   'Классический Рок': 'Classic Rock',
+  'Ретро Поп и 80–90е': 'Retro Pop 80s–90s',
+  'Русский Поп и Лирика': 'RU Pop & Lyrics',
   'Русский Рэп и Хип-Хоп': 'RU Rap & Hip-Hop',
   'Зарубежный Хип-Хоп': 'Hip-Hop & Trap',
   'Поп и Ретро': 'Pop & Retro',
+  'Современный Поп': 'Modern Pop & R&B',
   'Инди и Lo-Fi': 'Indie & Lo-Fi',
   'Разное': 'Variety',
   'Персональный микс': 'Personal Mix',

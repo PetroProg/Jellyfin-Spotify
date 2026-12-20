@@ -61,12 +61,14 @@ const MAX_IN_FLIGHT_RESOLVES = 16;
 
 const ADJACENT_CATEGORIES: Record<string, string[]> = {
   rock: ['classic_rock'],
-  classic_rock: ['rock'],
+  classic_rock: ['rock', 'retro_pop'],
   phonk: ['electronic'],
   electronic: ['phonk'],
-  hiphop_ru: ['hiphop_intl'],
+  hiphop_ru: ['pop_ru', 'hiphop_intl'],
+  pop_ru: ['hiphop_ru', 'pop'],
   hiphop_intl: ['hiphop_ru'],
-  pop: ['chill'],
+  pop: ['retro_pop', 'chill', 'pop_ru'],
+  retro_pop: ['pop', 'classic_rock'],
   chill: ['pop']
 };
 
@@ -157,7 +159,7 @@ function isCandidateCis(
   meta?: ParsedArtistMeta | null
 ): boolean {
   if (hasCyrillic(title) || hasCyrillic(artist)) return true;
-  if (meta?.category === 'hiphop_ru') return true;
+  if (meta?.category === 'hiphop_ru' || meta?.category === 'pop_ru') return true;
   if (meta?.genres?.some((g) => /russian|ukrainian|kazakh|belarusian/i.test(g))) return true;
   if (meta?.relatedNames) {
     let cyrRel = 0;
