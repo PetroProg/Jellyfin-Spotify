@@ -9,6 +9,10 @@ import {
   fetchLastFmArtistTags,
   pruneStaleLastFmCache
 } from './lastfm';
+import {
+  fetchListenBrainzRecommendations,
+  fetchListenBrainzTagsForSample
+} from './listenbrainz';
 
 export interface CategoryConfig {
   key: string;
@@ -623,11 +627,17 @@ export async function resolveArtistMetadata(artistName: string, sampleTrackTitle
       const rels = JSON.parse(cached.related_artists || '[]');
       let cachedGenres: string[] = JSON.parse(cached.genres || '[]');
 
-      // Backfill empty genres via Last.fm tags if API key is available
-      if (cachedGenres.length === 0 && getLastFmApiKey()) {
-        const lfmTags = await fetchLastFmArtistTags(primary);
-        if (lfmTags.length > 0) {
-          cachedGenres = lfmTags;
+      // Backfill empty genres via free ListenBrainz tags (and optional Last.fm if configured)
+      if (cachedGenres.length === 0) {
+        const extraTags = sampleTrackTitle
+          ? await fetchListenBrainzTagsForSample(primary, sampleTrackTitle)
+          : [];
+        const lfmTags = extraTags.length === 0 && getLastFmApiKey()
+          ? await fetchLastFmArtistTags(primary)
+          : [];
+        const merged = extraTags.length > 0 ? extraTags : lfmTags;
+        if (merged.length > 0) {
+          cachedGenres = merged;
           try {
             db.prepare('UPDATE artist_metadata SET genres = ?, updated_at = CURRENT_TIMESTAMP WHERE artist_name = ?')
               .run(JSON.stringify(cachedGenres), key);
@@ -770,11 +780,19 @@ export async function resolveArtistMetadata(artistName: string, sampleTrackTitle
     }
   } catch (_) {}
 
-  // 4. Last.fm tags fallback when genres are still sparse or empty
-  if (genres.length < 2 && getLastFmApiKey()) {
-    const lfmTags = await fetchLastFmArtistTags(primary);
-    for (const tag of lfmTags) {
-      if (!genres.includes(tag)) genres.push(tag);
+  // 4. Community tags fallback (free ListenBrainz tags first, optional Last.fm second)
+  if (genres.length < 2) {
+    if (sampleTrackTitle) {
+      const lbTags = await fetchListenBrainzTagsForSample(primary, sampleTrackTitle);
+      for (const tag of lbTags) {
+        if (!genres.includes(tag)) genres.push(tag);
+      }
+    }
+    if (genres.length < 2 && getLastFmApiKey()) {
+      const lfmTags = await fetchLastFmArtistTags(primary);
+      for (const tag of lfmTags) {
+        if (!genres.includes(tag)) genres.push(tag);
+      }
     }
   }
 
@@ -955,6 +973,99 @@ async function fetchDeezerArtistRadioTracks(deezerId: number, limit = 30): Promi
   } catch (_) {
     return [];
   }
+}
+
+/**
+ * Fetches tracks from human-curated Deezer playlists that pair two of the user's top seed artists.
+ * 100% free, zero API key, excels at niche vibes (Phonk, 80s Eurodisco, CIS, Alt-Metal).
+ */
+async function fetchDeezerCoOccurrencePlaylistTracks(
+  seedArtistNames: string[],
+  clusterArtistKeySet: Set<string>
+): Promise<{ track: CandidateTrack; playlistHits: number }[]> {
+  if (seedArtistNames.length < 2) return [];
+
+  const pairs: [string, string][] = [
+    [seedArtistNames[0], seedArtistNames[1]]
+  ];
+  if (seedArtistNames.length >= 3) {
+    pairs.push([seedArtistNames[0], seedArtistNames[2]]);
+  }
+  if (seedArtistNames.length >= 4) {
+    pairs.push([seedArtistNames[1], seedArtistNames[3]]);
+  }
+
+  const playlistIds = new Set<number>();
+  await Promise.all(
+    pairs.map(async ([a, b]) => {
+      try {
+        const res = await fetchWithTimeout(
+          `https://api.deezer.com/search/playlist?q=${encodeURIComponent(`${a} ${b}`)}&limit=5`
+        );
+        if (!res.ok) return;
+        const data: any = await res.json();
+        const eligible = (data.data || [])
+          .filter((p: any) => p?.id && Number(p.nb_tracks) >= 10 && Number(p.nb_tracks) <= 160)
+          .slice(0, 2);
+        for (const p of eligible) {
+          playlistIds.add(Number(p.id));
+        }
+      } catch (_) {}
+    })
+  );
+
+  const selectedIds = Array.from(playlistIds).slice(0, 4);
+  if (selectedIds.length === 0) return [];
+
+  const trackAgg = new Map<string, { track: CandidateTrack; playlistHits: number }>();
+
+  await Promise.all(
+    selectedIds.map(async (pid) => {
+      try {
+        const res = await fetchWithTimeout(`https://api.deezer.com/playlist/${pid}/tracks?limit=50`);
+        if (!res.ok) return;
+        const data: any = await res.json();
+        const items = data.data || [];
+        if (items.length < 5) return;
+
+        // Verify the playlist actually contains at least 1 artist from this cluster
+        const hasClusterSeed = items.some((it: any) => {
+          const pa = extractPrimaryArtist(it?.artist?.name || '').toLowerCase();
+          return clusterArtistKeySet.has(pa);
+        });
+        if (!hasClusterSeed) return;
+
+        const seenInPl = new Set<string>();
+        for (const item of items) {
+          if (!item?.title || !item?.artist?.name) continue;
+          const tKey = normalizeTrackKey(item.artist.name, item.title_short || item.title);
+          if (seenInPl.has(tKey)) continue;
+          seenInPl.add(tKey);
+
+          const cand: CandidateTrack = {
+            id: `dz_${item.id}`,
+            title: item.title_short || item.title,
+            artist: item.artist.name,
+            album: item.album?.title || '',
+            duration_ms: (item.duration || 180) * 1000,
+            cover_url: item.album?.cover_xl || item.album?.cover_big || item.album?.cover_medium || '',
+            rank: Number(item.rank) || 0
+          };
+
+          const prev = trackAgg.get(tKey);
+          if (prev) {
+            prev.playlistHits++;
+          } else {
+            trackAgg.set(tKey, { track: cand, playlistHits: 1 });
+          }
+        }
+      } catch (_) {}
+    })
+  );
+
+  return Array.from(trackAgg.values())
+    .sort((a, b) => (b.playlistHits * 200000 + (b.track.rank || 0)) - (a.playlistHits * 200000 + (a.track.rank || 0)))
+    .slice(0, 45);
 }
 
 /**
@@ -2166,17 +2277,104 @@ async function generateDailyMixesInternal(userId: number, today: string): Promis
       }
     }
 
-    // Signal 3: Last.fm track.getSimilar & artist.getSimilar (when LASTFM_API_KEY is configured)
-    const lastFmSimilarArtistMap = new Map<string, { name: string; score: number; hits: number }>();
+    // Signal 3A (FREE, ALWAYS-ON): ListenBrainz Labs collaborative track & artist similarity
+    // + Signal 3B (FREE, ALWAYS-ON): Deezer Human Co-Occurrence Playlists
+    const topSeedTracks = [...cluster.userTracks]
+      .sort((a, b) => (b.engagementScore || 0) - (a.engagementScore || 0))
+      .slice(0, 8);
 
+    const [lbRecs, coOccurTracks] = await Promise.all([
+      fetchListenBrainzRecommendations(
+        topSeedTracks.map(st => ({ artist: extractPrimaryArtist(st.artist), title: st.title }))
+      ),
+      fetchDeezerCoOccurrencePlaylistTracks(
+        seedArtistsPool.slice(0, 4).map(sa => sa.displayName),
+        coreArtistKeys
+      )
+    ]);
+
+    // Unified collaborative similar-artist map (combines ListenBrainz + optional Last.fm)
+    const collabSimilarArtistMap = new Map<string, { name: string; score: number; hits: number }>();
+
+    if (lbRecs.similarArtists.length > 0) {
+      const maxLbArtScore = Math.max(1, ...lbRecs.similarArtists.map(a => a.score));
+      for (const item of lbRecs.similarArtists) {
+        const aKey = extractPrimaryArtist(item.name).toLowerCase().trim();
+        if (!aKey || coreArtistKeys.has(aKey)) continue;
+        const normScore = item.score / maxLbArtScore; // 0..1
+        collabSimilarArtistMap.set(aKey, { name: item.name, score: normScore, hits: item.hits });
+      }
+    }
+
+    // Enrich top 16 ListenBrainz track-level recommendations via Deezer search
+    if (lbRecs.similarTracks.length > 0) {
+      const topLbTracks = lbRecs.similarTracks
+        .filter(item => {
+          const tKey = normalizeTrackKey(item.artist, item.title);
+          return !excludedKeys.has(tKey) && !recentHistoryKeys.has(tKey);
+        })
+        .slice(0, 16);
+
+      const maxLbTrackScore = Math.max(1, ...topLbTracks.map(t => t.score));
+      for (let i = 0; i < topLbTracks.length; i += 4) {
+        const batch = topLbTracks.slice(i, i + 4);
+        const enriched = await Promise.all(
+          batch.map(item => enrichTrackViaDeezerSearch(item.artist, item.title))
+        );
+        enriched.forEach((cand, bIdx) => {
+          if (!cand) return;
+          const src = batch[bIdx];
+          const normMatch = src.score / maxLbTrackScore;
+          const pts = 58 + normMatch * 34 + Math.min(28, (src.hits - 1) * 14);
+          upsertDiscoveryCandidate(cand, 'listenbrainz_track', pts, true);
+        });
+      }
+    }
+
+    // Ingest Deezer Co-Occurrence Human Playlist tracks with cached category guard
+    if (coOccurTracks.length > 0) {
+      const coArtistsToCheck = Array.from(
+        new Set(coOccurTracks.map(c => extractPrimaryArtist(c.track.artist).toLowerCase()))
+      ).filter(a => !cachedRadioMeta.has(a) && !coreArtistKeys.has(a)).slice(0, 100);
+
+      if (coArtistsToCheck.length > 0) {
+        try {
+          const ph = coArtistsToCheck.map(() => '?').join(',');
+          const rows = db.prepare(`SELECT * FROM artist_metadata WHERE artist_name IN (${ph})`).all(...coArtistsToCheck) as any[];
+          for (const r of rows) {
+            cachedRadioMeta.set(r.artist_name, {
+              artist_name: r.artist_name,
+              spotify_id: r.spotify_id,
+              deezer_id: r.deezer_id,
+              genres: JSON.parse(r.genres || '[]'),
+              category: r.category,
+              related_artists: JSON.parse(r.related_artists || '[]'),
+              cover_url: r.cover_url
+            });
+          }
+        } catch (_) {}
+      }
+
+      const maxCoRank = Math.max(1, ...coOccurTracks.map(c => c.track.rank || 0));
+      for (const { track: cand, playlistHits } of coOccurTracks) {
+        const pa = extractPrimaryArtist(cand.artist).toLowerCase();
+        const rMeta = cachedRadioMeta.get(pa);
+        if (rMeta?.category && rMeta.category !== catKey) continue;
+        const rankBonus = cand.rank ? Math.round((cand.rank / maxCoRank) * 10) : 4;
+        const hitBonus = Math.min(24, (playlistHits - 1) * 14);
+        upsertDiscoveryCandidate(
+          cand,
+          'deezer_playlist',
+          50 + hitBonus + rankBonus,
+          Boolean(rMeta?.category === catKey || coreArtistKeys.has(pa) || playlistHits >= 2)
+        );
+      }
+    }
+
+    // Signal 3C (Optional): Last.fm track.getSimilar & artist.getSimilar if LASTFM_API_KEY is explicitly configured
     if (lastFmEnabled) {
-      // Top 6 highest-engaged user tracks in this cluster -> track.getSimilar
-      const topSeedTracks = [...cluster.userTracks]
-        .sort((a, b) => (b.engagementScore || 0) - (a.engagementScore || 0))
-        .slice(0, 6);
-
       const lfmTrackLists = await Promise.all(
-        topSeedTracks.map(st => fetchLastFmSimilarTracks(extractPrimaryArtist(st.artist), st.title, 20))
+        topSeedTracks.slice(0, 6).map(st => fetchLastFmSimilarTracks(extractPrimaryArtist(st.artist), st.title, 20))
       );
 
       const rawLfmTrackAgg = new Map<string, { artist: string; title: string; totalMatch: number; hits: number }>();
@@ -2199,10 +2397,9 @@ async function generateDailyMixesInternal(userId: number, today: string): Promis
         }
       }
 
-      // Enrich top 16 Last.fm track recommendations via Deezer search in small batches
       const topLfmTracks = Array.from(rawLfmTrackAgg.values())
         .sort((a, b) => (b.hits * 0.6 + b.totalMatch) - (a.hits * 0.6 + a.totalMatch))
-        .slice(0, 16);
+        .slice(0, 12);
 
       for (let i = 0; i < topLfmTracks.length; i += 4) {
         const batch = topLfmTracks.slice(i, i + 4);
@@ -2218,7 +2415,6 @@ async function generateDailyMixesInternal(userId: number, today: string): Promis
         });
       }
 
-      // Top 5 engaged seed artists -> artist.getSimilar
       const lfmArtistLists = await Promise.all(
         seedArtistsPool.slice(0, 5).map(sa => fetchLastFmSimilarArtists(sa.displayName, 15))
       );
@@ -2226,18 +2422,18 @@ async function generateDailyMixesInternal(userId: number, today: string): Promis
         for (const item of aList) {
           const aKey = extractPrimaryArtist(item.name).toLowerCase().trim();
           if (!aKey || coreArtistKeys.has(aKey)) continue;
-          const prev = lastFmSimilarArtistMap.get(aKey);
+          const prev = collabSimilarArtistMap.get(aKey);
           if (prev) {
             prev.score += item.match;
             prev.hits++;
           } else {
-            lastFmSimilarArtistMap.set(aKey, { name: item.name, score: item.match, hits: 1 });
+            collabSimilarArtistMap.set(aKey, { name: item.name, score: item.match, hits: 1 });
           }
         }
       }
     }
 
-    // Signal 4: Related Artists (Deezer related + Last.fm similar artists consensus, verified by Category & Graph)
+    // Signal 4: Related Artists (Deezer related + ListenBrainz/Last.fm similar artists consensus, verified by Category & Graph)
     const relatedRecommendationCount = new Map<string, number>();
     const clusterNeighborhood = new Set<string>(cluster.artists.map(a => a.key));
 
@@ -2253,7 +2449,7 @@ async function generateDailyMixesInternal(userId: number, today: string): Promis
       name: string;
       deezer_id?: number;
       recCount: number;
-      lfmScore: number;
+      collabScore: number;
       fromBoth: boolean;
     }>();
 
@@ -2261,34 +2457,34 @@ async function generateDailyMixesInternal(userId: number, today: string): Promis
       for (const rel of sa.meta.related_artists || []) {
         const rKey = rel.name.toLowerCase().trim();
         if (coreArtistKeys.has(rKey)) continue;
-        const lfm = lastFmSimilarArtistMap.get(rKey);
+        const collab = collabSimilarArtistMap.get(rKey);
         if (!relatedPoolMap.has(rKey)) {
           relatedPoolMap.set(rKey, {
             name: rel.name,
             deezer_id: rel.deezer_id,
             recCount: relatedRecommendationCount.get(rKey) || 1,
-            lfmScore: lfm ? lfm.score + lfm.hits * 0.5 : 0,
-            fromBoth: Boolean(lfm)
+            collabScore: collab ? collab.score + collab.hits * 0.5 : 0,
+            fromBoth: Boolean(collab)
           });
         }
       }
     }
 
-    // Also include top Last.fm similar artists not yet in Deezer related
-    for (const [aKey, lfm] of lastFmSimilarArtistMap.entries()) {
+    // Also include top ListenBrainz/Last.fm similar artists not yet in Deezer related
+    for (const [aKey, collab] of collabSimilarArtistMap.entries()) {
       if (coreArtistKeys.has(aKey) || relatedPoolMap.has(aKey)) continue;
       relatedPoolMap.set(aKey, {
-        name: lfm.name,
-        recCount: lfm.hits,
-        lfmScore: lfm.score + lfm.hits * 0.6,
+        name: collab.name,
+        recCount: collab.hits,
+        collabScore: collab.score + collab.hits * 0.6,
         fromBoth: false
       });
     }
 
     const sortedRelated = Array.from(relatedPoolMap.values())
       .sort((a, b) => {
-        const sA = (a.fromBoth ? 5 : 0) + a.recCount * 1.4 + a.lfmScore * 2.2 + Math.random() * 0.8;
-        const sB = (b.fromBoth ? 5 : 0) + b.recCount * 1.4 + b.lfmScore * 2.2 + Math.random() * 0.8;
+        const sA = (a.fromBoth ? 5 : 0) + a.recCount * 1.4 + a.collabScore * 2.2 + Math.random() * 0.8;
+        const sB = (b.fromBoth ? 5 : 0) + b.recCount * 1.4 + b.collabScore * 2.2 + Math.random() * 0.8;
         return sB - sA;
       })
       .slice(0, 20);
@@ -2313,11 +2509,10 @@ async function generateDailyMixesInternal(userId: number, today: string): Promis
             if (clusterNeighborhood.has(cn)) graphOverlap++;
           }
 
-          if (graphOverlap === 0 && rel.recCount < 2 && !rel.fromBoth && rel.lfmScore < 0.7 && cluster.artists.length >= 2) {
+          if (graphOverlap === 0 && rel.recCount < 2 && !rel.fromBoth && rel.collabScore < 0.7 && cluster.artists.length >= 2) {
             return null;
           }
 
-          // Genre tag overlap bonus
           let genreMatches = 0;
           for (const g of relMeta.genres || []) {
             if (clusterGenreTokens.has(g)) genreMatches++;
@@ -2334,25 +2529,25 @@ async function generateDailyMixesInternal(userId: number, today: string): Promis
         for (const cand of res.tracks) {
           const rankBonus = cand.rank ? Math.round((cand.rank / maxRank) * 12) : 4;
           const consensusBonus = Math.min(24, res.rel.recCount * 8) + (res.rel.fromBoth ? 22 : 0) + Math.min(15, res.genreMatches * 5);
-          const srcTag = res.rel.fromBoth ? 'deezer_related' : (res.rel.lfmScore > 0 && !res.rel.deezer_id ? 'lastfm_artist' : 'deezer_related');
+          const srcTag = res.rel.fromBoth ? 'deezer_related' : (res.rel.collabScore > 0 && !res.rel.deezer_id ? 'collab_artist' : 'deezer_related');
           upsertDiscoveryCandidate(cand, srcTag, 42 + consensusBonus + rankBonus, true);
           if (res.rel.fromBoth) {
             const entry = candidatePool.get(normalizeTrackKey(cand.artist, cand.title));
-            if (entry) entry.sources.add('lastfm_artist');
+            if (entry) entry.sources.add('collab_artist');
           }
         }
       }
     }
 
-    // Apply cross-source consensus bonus & Last.fm artist boost to all candidates in unified pool
+    // Apply cross-source consensus bonus & collaborative similar-artist boost to all candidates in unified pool
     const scoredList: { item: ScoredDiscoveryCandidate; finalScore: number }[] = [];
     for (const item of candidatePool.values()) {
       let s = item.score;
 
-      const lfmArt = lastFmSimilarArtistMap.get(item.primaryArtist);
-      if (lfmArt) {
-        item.sources.add('lastfm_artist');
-        s += Math.min(24, lfmArt.score * 15 + lfmArt.hits * 5);
+      const collabArt = collabSimilarArtistMap.get(item.primaryArtist);
+      if (collabArt) {
+        item.sources.add('collab_artist');
+        s += Math.min(24, collabArt.score * 15 + collabArt.hits * 5);
       }
 
       // Multi-source agreement bonus (e.g. Last.fm + Deezer Radio + Deezer Related)

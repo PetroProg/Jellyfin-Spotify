@@ -102,12 +102,6 @@ interface DailyMixSourcePlaylist {
   track_count: number;
 }
 
-interface LastFmStatus {
-  configured: boolean;
-  source: 'db' | 'env' | null;
-  maskedKey: string;
-}
-
 interface QualityStats {
   total: number;
   studioCount: number;
@@ -220,7 +214,7 @@ export const Settings: React.FC<SettingsProps> = ({ onBack }) => {
   const [savingSchedule, setSavingSchedule] = useState(false);
   const [manualGenerating, setManualGenerating] = useState(false);
 
-  // Daily Mix Taste & Source Preferences + Last.fm
+  // Daily Mix Taste & Source Preferences
   const [mixPrefs, setMixPrefs] = useState<DailyMixPreferences>({
     noveltyMode: 'balanced',
     familiarCount: 6,
@@ -229,9 +223,6 @@ export const Settings: React.FC<SettingsProps> = ({ onBack }) => {
   });
   const [sourcePlaylists, setSourcePlaylists] = useState<DailyMixSourcePlaylist[]>([]);
   const [savingMixPrefs, setSavingMixPrefs] = useState(false);
-  const [lastFmStatus, setLastFmStatus] = useState<LastFmStatus | null>(null);
-  const [lastFmKeyInput, setLastFmKeyInput] = useState('');
-  const [savingLastFmKey, setSavingLastFmKey] = useState(false);
 
   // Audio Quality & Library Upgrade State
   const [qualityStats, setQualityStats] = useState<QualityStats | null>(null);
@@ -465,11 +456,9 @@ export const Settings: React.FC<SettingsProps> = ({ onBack }) => {
       const data = await apiRequest<{
         preferences: DailyMixPreferences;
         playlists: DailyMixSourcePlaylist[];
-        lastfm: LastFmStatus;
       }>('/daily-mixes/preferences');
       if (data.preferences) setMixPrefs(data.preferences);
       if (Array.isArray(data.playlists)) setSourcePlaylists(data.playlists);
-      if (data.lastfm) setLastFmStatus(data.lastfm);
     } catch (e) {
       console.warn('Could not fetch Daily Mix preferences:', e);
     }
@@ -504,46 +493,6 @@ export const Settings: React.FC<SettingsProps> = ({ onBack }) => {
       ? current.filter((id) => id !== playlistId)
       : [...current, playlistId];
     handleUpdateMixPrefs({ sourcePlaylistIds: next });
-  };
-
-  const handleSaveLastFmKey = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const clean = lastFmKeyInput.trim();
-    if (!clean) {
-      toast.warning(t('Please enter a Last.fm API Key', 'Введите Last.fm API Key'));
-      return;
-    }
-    try {
-      setSavingLastFmKey(true);
-      const res = await apiRequest<{ success: boolean; lastfm: LastFmStatus }>('/daily-mixes/lastfm-key', {
-        method: 'POST',
-        body: JSON.stringify({ apiKey: clean }),
-      });
-      if (res.lastfm) setLastFmStatus(res.lastfm);
-      setLastFmKeyInput('');
-      toast.success(
-        t('Last.fm API key verified and saved!', 'Ключ Last.fm проверен и сохранён! Рекомендации станут точнее.')
-      );
-    } catch (err: any) {
-      toast.error(err.message || t('Invalid Last.fm API key', 'Не удалось сохранить ключ Last.fm'));
-    } finally {
-      setSavingLastFmKey(false);
-    }
-  };
-
-  const handleDeleteLastFmKey = async () => {
-    try {
-      setSavingLastFmKey(true);
-      const res = await apiRequest<{ success: boolean; lastfm: LastFmStatus }>('/daily-mixes/lastfm-key', {
-        method: 'DELETE',
-      });
-      if (res.lastfm) setLastFmStatus(res.lastfm);
-      toast.info(t('Last.fm API key removed', 'Ключ Last.fm удалён'));
-    } catch (err: any) {
-      toast.error(err.message || t('Failed to remove key', 'Не удалось удалить ключ'));
-    } finally {
-      setSavingLastFmKey(false);
-    }
   };
 
   const handleUpdateSchedule = async (updates: Partial<{ enabled: boolean; hour: number }>) => {
@@ -1744,82 +1693,25 @@ export const Settings: React.FC<SettingsProps> = ({ onBack }) => {
               </div>
             </div>
 
-            {/* Last.fm Track-Level Similarity Integration */}
-            {(isAdminAccount || lastFmStatus?.configured) && (
-              <div className="p-4 rounded-2xl bg-cat-surface0/40 border border-cat-surface1/30 space-y-3">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                  <div>
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <h4 className="text-xs font-bold text-cat-text">
-                        {t('Last.fm Track Recommendations', 'Last.fm рекомендации по трекам')}
-                      </h4>
-                      {lastFmStatus?.configured ? (
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-cat-green/20 text-cat-green border border-cat-green/30">
-                          <CheckCircle2 className="w-3 h-3" /> {t('Active', 'Подключён')}
-                        </span>
-                      ) : (
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-cat-surface0 text-cat-subtext0">
-                          {t('Optional', 'Опционально')}
-                        </span>
-                      )}
-                    </div>
-                    <p className="text-[11px] text-cat-subtext0 mt-0.5">
-                      {t(
-                        'Combines Last.fm track-level similarity with Deezer Radio & Related Artists for much sharper recommendations.',
-                        'Комбинирует схожесть конкретных треков Last.fm с Deezer Radio и Related Artists для максимально точного подбора.'
-                      )}
-                    </p>
-                  </div>
+            {/* Free Open Recommendation Engines Status */}
+            <div className="p-4 rounded-2xl bg-cat-surface0/40 border border-cat-surface1/30 space-y-2">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <h4 className="text-xs font-bold text-cat-text">
+                    {t('Recommendation Engine', 'Источники рекомендаций')}
+                  </h4>
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-cat-green/20 text-cat-green border border-cat-green/30">
+                    <CheckCircle2 className="w-3 h-3" /> {t('Active • Free (No Keys)', 'Активно • Бесплатно без ключей')}
+                  </span>
                 </div>
-
-                {isAdminAccount && (
-                  <form onSubmit={handleSaveLastFmKey} className="flex flex-col sm:flex-row gap-2">
-                    <input
-                      type="password"
-                      value={lastFmKeyInput}
-                      onChange={(e) => setLastFmKeyInput(e.target.value)}
-                      placeholder={
-                        lastFmStatus?.configured
-                          ? `${t('Current key:', 'Текущий ключ:')} ${lastFmStatus.maskedKey}`
-                          : t('Paste free Last.fm API Key...', 'Вставьте бесплатный Last.fm API Key...')
-                      }
-                      className="flex-1 px-3.5 py-2 rounded-xl bg-cat-surface0 border border-cat-surface1/60 text-xs text-cat-text placeholder-cat-subtext0 focus:outline-none focus:border-cat-mauve"
-                    />
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="submit"
-                        disabled={savingLastFmKey || !lastFmKeyInput.trim()}
-                        className="px-3.5 py-2 rounded-xl bg-cat-mauve text-cat-base text-xs font-bold hover:opacity-95 active:scale-95 transition-all disabled:opacity-40 cursor-pointer shrink-0"
-                      >
-                        {savingLastFmKey ? t('Checking...', 'Проверка...') : t('Save Key', 'Сохранить')}
-                      </button>
-                      {lastFmStatus?.source === 'db' && (
-                        <button
-                          type="button"
-                          onClick={handleDeleteLastFmKey}
-                          disabled={savingLastFmKey}
-                          className="px-3 py-2 rounded-xl bg-cat-surface0 hover:bg-cat-red/20 text-cat-subtext0 hover:text-cat-red text-xs font-semibold transition-all cursor-pointer shrink-0"
-                        >
-                          {t('Remove', 'Удалить')}
-                        </button>
-                      )}
-                    </div>
-                  </form>
-                )}
-
-                {isAdminAccount && !lastFmStatus?.configured && (
-                  <a
-                    href="https://www.last.fm/api/account/create"
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex items-center gap-1 text-[11px] text-cat-mauve hover:underline"
-                  >
-                    <ExternalLink className="w-3 h-3" />
-                    {t('Get a free Last.fm API key (1 minute)', 'Получить бесплатный Last.fm API ключ за 1 минуту')}
-                  </a>
-                )}
               </div>
-            )}
+              <p className="text-[11px] text-cat-subtext0 leading-relaxed">
+                {t(
+                  'Combines ListenBrainz track/artist similarity, Deezer Artist Radio, human co-occurrence playlists, and your listening history — no paid subscriptions or API keys required.',
+                  'Объединяет трековую и артист-схожесть ListenBrainz (MetaBrainz), Deezer Artist Radio, пользовательские плейлисты и вашу историю прослушиваний — полностью бесплатно и без API-ключей.'
+                )}
+              </p>
+            </div>
           </div>
         </section>
 
