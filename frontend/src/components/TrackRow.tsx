@@ -3,6 +3,7 @@ import { Play, MoreHorizontal, Music2, Heart, Loader2 } from 'lucide-react';
 import { Track } from '../types';
 import { usePlayerStore } from '../store/playerStore';
 import { useI18nStore } from '../store/i18nStore';
+import { useThemeStore } from '../store/themeStore';
 import { ArtistLinks } from './ArtistLinks';
 
 interface TrackRowProps {
@@ -26,6 +27,7 @@ export const TrackRow: React.FC<TrackRowProps> = ({
 }) => {
   const { currentTrack, isPlaying, likedTrackIds } = usePlayerStore();
   const { lang, t } = useI18nStore();
+  const isGlass = useThemeStore((s) => s.theme === 'liquid-glass');
   const isCurrent = currentTrack?.id === track.id;
   const isLiked = isLikedOverride !== undefined ? isLikedOverride : likedTrackIds.includes(track.id);
 
@@ -53,9 +55,13 @@ export const TrackRow: React.FC<TrackRowProps> = ({
     <div
       onClick={onPlay}
       className={`group flex items-center justify-between px-3 py-2.5 rounded-2xl cursor-pointer transition-all ${
-        isCurrent
-          ? 'bg-cat-surface0/90 text-cat-mauve'
-          : 'hover:bg-cat-surface0/50 text-cat-text'
+        isGlass
+          ? isCurrent
+            ? 'bg-white/[0.13] border border-white/[0.18] shadow-[inset_0_1px_0_rgba(255,255,255,0.22)] backdrop-blur-md text-cat-mauve'
+            : 'border border-transparent hover:bg-white/[0.08] text-cat-text'
+          : isCurrent
+            ? 'bg-cat-surface0/90 text-cat-mauve'
+            : 'hover:bg-cat-surface0/50 text-cat-text'
       }`}
     >
       {/* Col 1: Index / Play Icon & Cover & Title (+ mobile artist) */}

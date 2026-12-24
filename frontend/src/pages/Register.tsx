@@ -3,6 +3,8 @@ import { Music2, Loader2, ArrowLeft, Eye, EyeOff } from 'lucide-react';
 import { apiRequest } from '../api/client';
 import { useAuthStore } from '../store/authStore';
 import { useI18nStore } from '../store/i18nStore';
+import { useThemeStore } from '../store/themeStore';
+import { LiquidBackdrop } from '../components/LiquidBackdrop';
 
 interface RegisterProps {
   onGoToLogin: () => void;
@@ -20,6 +22,7 @@ export const Register: React.FC<RegisterProps> = ({ onGoToLogin }) => {
 
   const { login } = useAuthStore();
   const { lang, setLang, t } = useI18nStore();
+  const isGlass = useThemeStore((s) => s.theme === 'liquid-glass');
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -61,8 +64,9 @@ export const Register: React.FC<RegisterProps> = ({ onGoToLogin }) => {
   };
 
   return (
-    <div className="min-h-screen bg-cat-base flex items-center justify-center p-4 select-none">
-      <div className="relative w-full max-w-sm bg-cat-mantle rounded-3xl p-8 border border-cat-surface0/60 shadow-2xl">
+    <div className={`min-h-screen relative flex items-center justify-center p-4 select-none ${isGlass ? 'bg-transparent' : 'bg-cat-base'}`}>
+      <LiquidBackdrop />
+      <div className={`relative z-10 w-full max-w-sm rounded-3xl p-8 shadow-2xl ${isGlass ? 'lg-panel' : 'bg-cat-mantle border border-cat-surface0/60'}`}>
         {/* Language Switcher Pill */}
         <div className="absolute top-4 right-4 flex items-center bg-cat-surface0/80 p-0.5 rounded-xl border border-cat-surface1/40 text-[11px] font-bold">
           <button

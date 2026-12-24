@@ -1,17 +1,28 @@
 <!doctype html>
-<html lang="en" class="dark">
+<html lang="en" class="dark" data-theme="liquid-glass">
   <head>
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="icon" type="image/png" sizes="64x64" href="/favicon.png" />
     <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
-    <meta name="theme-color" content="#1e1e2e" />
+    <meta name="theme-color" content="#24232c" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="apple-mobile-web-app-title" content="Jellyfy" />
     <title>Jellyfy</title>
+    <script>
+      (function () {
+        try {
+          var saved = localStorage.getItem('jellyfy_theme');
+          var theme = saved === 'catppuccin' || saved === 'liquid-glass' ? saved : 'liquid-glass';
+          document.documentElement.dataset.theme = theme;
+          var meta = document.querySelector('meta[name="theme-color"]');
+          if (meta) meta.setAttribute('content', theme === 'catppuccin' ? '#1e1e2e' : '#24232c');
+        } catch (e) {}
+      })();
+    </script>
   </head>
   <body class="bg-cat-base text-cat-text select-none overflow-hidden antialiased">
     <div id="root"></div>

@@ -5,6 +5,7 @@ import { apiRequest } from '../api/client';
 import { useOfflineStore } from '../store/offlineStore';
 import { usePlayerStore } from '../store/playerStore';
 import { useI18nStore } from '../store/i18nStore';
+import { useThemeStore } from '../store/themeStore';
 import { subscribeOutbox, drainOutbox } from '../utils/outbox';
 
 interface GlobalDownloadBarProps {
@@ -19,6 +20,7 @@ export const GlobalDownloadBar: React.FC<GlobalDownloadBarProps> = ({
   onOpenLiked,
 }) => {
   const { t, td } = useI18nStore();
+  const isGlass = useThemeStore((s) => s.theme === 'liquid-glass');
   const currentTrack = usePlayerStore((s) => s.currentTrack);
   const [backendJobs, setBackendJobs] = useState<DownloadJob[]>([]);
   const offlineProgressMap = useOfflineStore((s) => s.progress);
@@ -53,9 +55,13 @@ export const GlobalDownloadBar: React.FC<GlobalDownloadBarProps> = ({
   const hasBackend = !!activeBackendJob;
   const hasOffline = !!activeOfflineEntry;
 
-  const mobileMarginClass = currentTrack
-    ? 'mb-[calc(116px+env(safe-area-inset-bottom))] md:mb-0'
-    : 'mb-[calc(56px+env(safe-area-inset-bottom))] md:mb-0';
+  const mobileMarginClass = isGlass
+    ? currentTrack
+      ? 'mb-[calc(138px+max(10px,env(safe-area-inset-bottom)))] mx-3 rounded-2xl md:mb-2 md:mx-3'
+      : 'mb-[calc(72px+max(10px,env(safe-area-inset-bottom)))] mx-3 rounded-2xl md:mb-2 md:mx-3'
+    : currentTrack
+      ? 'mb-[calc(116px+env(safe-area-inset-bottom))] md:mb-0'
+      : 'mb-[calc(56px+env(safe-area-inset-bottom))] md:mb-0';
 
   if (!hasBackend && !hasOffline) {
     if (pendingOutbox > 0) {

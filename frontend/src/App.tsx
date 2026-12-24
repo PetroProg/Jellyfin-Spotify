@@ -25,6 +25,8 @@ import { ToastContainer } from './components/ToastContainer';
 import { ConfirmModal } from './components/ConfirmModal';
 import { PlaylistTrashModal } from './components/PlaylistTrashModal';
 import { DevicePickerModal } from './components/DevicePickerModal';
+import { LiquidBackdrop } from './components/LiquidBackdrop';
+import { useThemeStore } from './store/themeStore';
 import { toast } from './store/toastStore';
 import { useSyncStore } from './store/syncStore';
 import { getAllOfflinePlaylists, getAllPlaylistsCache, saveAllPlaylistsCache } from './utils/offline';
@@ -34,6 +36,7 @@ import { useI18nStore, tr } from './store/i18nStore';
 export const App: React.FC = () => {
   const { isAuthenticated, isLoading, fetchMe } = useAuthStore();
   const { t } = useI18nStore();
+  const isGlass = useThemeStore((s) => s.theme === 'liquid-glass');
   const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
   
   const getInitialTab = (): string => {
@@ -404,8 +407,9 @@ export const App: React.FC = () => {
 
   if (isLoading) {
     return (
-      <div className="min-h-screen bg-cat-base flex items-center justify-center text-cat-subtext0 text-sm">
-        {t('Initializing Jellyfy...', 'Инициализация Jellyfy...')}
+      <div className={`min-h-screen relative flex items-center justify-center text-cat-subtext0 text-sm ${isGlass ? 'bg-transparent' : 'bg-cat-base'}`}>
+        <LiquidBackdrop />
+        <span className="relative z-10">{t('Initializing Jellyfy...', 'Инициализация Jellyfy...')}</span>
       </div>
     );
   }
@@ -419,9 +423,10 @@ export const App: React.FC = () => {
   }
 
   return (
-    <div className="flex h-screen w-screen overflow-hidden bg-cat-base text-cat-text flex-col">
+    <div className={`relative flex h-screen w-screen overflow-hidden text-cat-text flex-col ${isGlass ? 'bg-transparent' : 'bg-cat-base'}`}>
+      <LiquidBackdrop />
       {!isOnline && (
-        <div className="bg-cat-crust/95 border-b border-cat-yellow/30 px-3 py-1.5 text-xs text-cat-yellow flex items-center justify-center gap-2 select-none z-50">
+        <div className={`relative z-50 border-b border-cat-yellow/30 px-3 py-1.5 text-xs text-cat-yellow flex items-center justify-center gap-2 select-none ${isGlass ? 'bg-black/45 backdrop-blur-xl' : 'bg-cat-crust/95'}`}>
           <WifiOff className="w-3.5 h-3.5" />
           <span>
             {t(
@@ -431,7 +436,7 @@ export const App: React.FC = () => {
           </span>
         </div>
       )}
-      <div className="flex flex-1 overflow-hidden">
+      <div className="relative z-10 flex flex-1 overflow-hidden">
         {/* Left Desktop Sidebar */}
         <Sidebar
           currentTab={currentTab}
@@ -445,7 +450,7 @@ export const App: React.FC = () => {
         />
 
         {/* Center Main Content Area */}
-        <main className="flex-1 flex flex-col min-w-0 bg-cat-base relative overflow-hidden">
+        <main className={`flex-1 flex flex-col min-w-0 relative overflow-hidden ${isGlass ? 'bg-transparent' : 'bg-cat-base'}`}>
           {currentTab === 'home' && (
             <Home
               playlists={playlists}

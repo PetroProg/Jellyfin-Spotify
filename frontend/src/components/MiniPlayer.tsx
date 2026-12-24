@@ -3,9 +3,11 @@ import { Play, Pause, SkipForward, Music2, Radio, ListMusic, Loader2 } from 'luc
 import { usePlayerStore } from '../store/playerStore';
 import { useSyncStore } from '../store/syncStore';
 import { useI18nStore } from '../store/i18nStore';
+import { useThemeStore } from '../store/themeStore';
 
 export const MiniPlayer: React.FC = () => {
   const { t } = useI18nStore();
+  const isGlass = useThemeStore((s) => s.theme === 'liquid-glass');
   const {
     currentTrack,
     isPlaying,
@@ -31,22 +33,44 @@ export const MiniPlayer: React.FC = () => {
   const progressPercent = effectiveDuration > 0 ? Math.min(100, (currentTime / effectiveDuration) * 100) : 0;
 
   return (
-    <div className="md:hidden fixed bottom-[calc(56px+env(safe-area-inset-bottom))] left-2 right-2 z-30 select-none">
+    <div
+      className={`md:hidden fixed z-30 select-none ${
+        isGlass
+          ? 'bottom-[calc(68px+max(10px,env(safe-area-inset-bottom)))] left-3 right-3'
+          : 'bottom-[calc(56px+env(safe-area-inset-bottom))] left-2 right-2'
+      }`}
+    >
       <div
         onClick={() => setFullPlayerOpen(true)}
-        className="bg-cat-surface0/95 backdrop-blur-md rounded-2xl p-2 shadow-2xl border border-cat-surface1/50 flex items-center justify-between cursor-pointer active:scale-[0.99] transition-transform relative overflow-hidden"
+        className={`p-2 flex items-center justify-between cursor-pointer active:scale-[0.99] transition-transform relative overflow-hidden ${
+          isGlass
+            ? 'lg-dock rounded-[22px]'
+            : 'bg-cat-surface0/95 backdrop-blur-md rounded-2xl shadow-2xl border border-cat-surface1/50'
+        }`}
       >
         {/* Progress Bar line at bottom */}
-        <div className="absolute bottom-0 left-0 right-0 h-[2px] bg-cat-surface1">
+        <div
+          className={`absolute bottom-0 left-0 right-0 h-[2px] ${
+            isGlass ? 'bg-white/15' : 'bg-cat-surface1'
+          }`}
+        >
           <div
-            className="h-full bg-cat-mauve transition-all duration-300"
+            className={`h-full transition-all duration-300 ${
+              isGlass ? 'bg-white/90' : 'bg-cat-mauve'
+            }`}
             style={{ width: `${progressPercent}%` }}
           />
         </div>
 
         {/* Track Thumbnail & Info */}
         <div className="flex items-center gap-3 flex-1 min-w-0 pr-2">
-          <div className="w-11 h-11 rounded-xl bg-cat-mantle overflow-hidden flex-shrink-0 flex items-center justify-center border border-cat-surface1/40">
+          <div
+            className={`w-11 h-11 overflow-hidden flex-shrink-0 flex items-center justify-center ${
+              isGlass
+                ? 'rounded-2xl bg-white/10 border border-white/20 shadow-md'
+                : 'rounded-xl bg-cat-mantle border border-cat-surface1/40'
+            }`}
+          >
             {currentTrack.cover_url ? (
               <img src={currentTrack.cover_url} alt="" className="w-full h-full object-cover" />
             ) : (
@@ -83,7 +107,11 @@ export const MiniPlayer: React.FC = () => {
           </button>
           <button
             onClick={togglePlay}
-            className="w-9 h-9 rounded-full bg-cat-mauve text-cat-base flex items-center justify-center hover:opacity-90 active:scale-95 transition-all shadow-md"
+            className={`w-9 h-9 rounded-full flex items-center justify-center active:scale-95 transition-all ${
+              isGlass
+                ? 'lg-play-btn'
+                : 'bg-cat-mauve text-cat-base hover:opacity-90 shadow-md'
+            }`}
           >
             {isPlaying && isBuffering ? (
               <Loader2 className="w-4 h-4 animate-spin" />

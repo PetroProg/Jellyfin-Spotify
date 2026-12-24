@@ -10,6 +10,7 @@ import { AddToPlaylistModal } from './AddToPlaylistModal';
 import { ArtistLinks } from './ArtistLinks';
 import { toast } from '../store/toastStore';
 import { useI18nStore } from '../store/i18nStore';
+import { useThemeStore } from '../store/themeStore';
 import { formatQualityLabel, getPreferredStreamFormat } from '../utils/networkQuality';
 
 interface DesktopPlayerProps {
@@ -18,6 +19,7 @@ interface DesktopPlayerProps {
 
 export const DesktopPlayer: React.FC<DesktopPlayerProps> = ({ onToggleQueue }) => {
   const { lang, t } = useI18nStore();
+  const isGlass = useThemeStore((s) => s.theme === 'liquid-glass');
   const {
     currentTrack,
     isPlaying,
@@ -103,13 +105,28 @@ export const DesktopPlayer: React.FC<DesktopPlayerProps> = ({ onToggleQueue }) =
   const bufferedPercent = effectiveDuration > 0
     ? Math.min(100, Math.max(0, (bufferedEnd / effectiveDuration) * 100))
     : 0;
+  const playedPercent = effectiveDuration > 0
+    ? Math.min(100, Math.max(0, (Math.min(currentTime, effectiveDuration) / effectiveDuration) * 100))
+    : 0;
   const qualityLabel = formatQualityLabel(activeStreamQuality, getPreferredStreamFormat(), lang);
 
   return (
-    <div className="hidden md:flex items-center justify-between h-20 bg-cat-mantle border-t border-cat-surface0/40 px-5 select-none z-30">
+    <div
+      className={`hidden md:flex items-center justify-between h-20 px-5 select-none relative z-30 transition-all duration-300 ${
+        isGlass
+          ? 'lg-dock mx-3 mb-3 rounded-[26px]'
+          : 'bg-cat-mantle border-t border-cat-surface0/40'
+      }`}
+    >
       {/* Left: Track Info */}
       <div className="flex items-center gap-3 w-1/4 min-w-[240px]">
-        <div className="w-12 h-12 rounded-xl bg-cat-surface0 overflow-hidden flex-shrink-0 flex items-center justify-center border border-cat-surface1/30">
+        <div
+          className={`w-12 h-12 rounded-xl overflow-hidden flex-shrink-0 flex items-center justify-center ${
+            isGlass
+              ? 'bg-white/10 border border-white/20 shadow-lg'
+              : 'bg-cat-surface0 border border-cat-surface1/30'
+          }`}
+        >
           {currentTrack.cover_url ? (
             <img src={currentTrack.cover_url} alt="" className="w-full h-full object-cover" />
           ) : (
@@ -161,7 +178,11 @@ export const DesktopPlayer: React.FC<DesktopPlayerProps> = ({ onToggleQueue }) =
           </button>
           <button
             onClick={togglePlay}
-            className="w-9 h-9 rounded-full bg-cat-mauve text-cat-base flex items-center justify-center hover:opacity-95 active:scale-95 transition-all shadow-md"
+            className={`w-10 h-10 rounded-full flex items-center justify-center active:scale-95 transition-all ${
+              isGlass
+                ? 'lg-play-btn'
+                : 'w-9 h-9 bg-cat-mauve text-cat-base hover:opacity-95 shadow-md'
+            }`}
           >
             {isPlaying && isBuffering ? (
               <Loader2 className="w-4 h-4 animate-spin" />
@@ -192,11 +213,23 @@ export const DesktopPlayer: React.FC<DesktopPlayerProps> = ({ onToggleQueue }) =
         <div className="flex items-center gap-2 w-full text-xs font-mono text-cat-subtext0">
           <span>{formatTime(currentTime)}</span>
           <div className="relative flex-1 flex items-center">
-            <div className="absolute inset-x-0 h-1 rounded-lg bg-cat-surface1 overflow-hidden pointer-events-none">
+            <div
+              className={`absolute inset-x-0 h-1 rounded-full overflow-hidden pointer-events-none ${
+                isGlass ? 'bg-white/20' : 'bg-cat-surface1'
+              }`}
+            >
               <div
-                className="h-full bg-cat-overlay0/50 transition-all duration-300"
+                className={`h-full transition-all duration-300 ${
+                  isGlass ? 'bg-white/30' : 'bg-cat-overlay0/50'
+                }`}
                 style={{ width: `${bufferedPercent}%` }}
               />
+              {isGlass && (
+                <div
+                  className="absolute inset-y-0 left-0 bg-white/95 rounded-full"
+                  style={{ width: `${playedPercent}%` }}
+                />
+              )}
             </div>
             <input
               type="range"
@@ -209,7 +242,13 @@ export const DesktopPlayer: React.FC<DesktopPlayerProps> = ({ onToggleQueue }) =
           </div>
           <span>{formatTime(effectiveDuration)}</span>
           {qualityLabel && (
-            <span className="hidden lg:inline-block px-1.5 py-0.5 rounded-md bg-cat-surface0 text-[10px] font-sans font-semibold text-cat-subtext0 border border-cat-surface1/40 shrink-0">
+            <span
+              className={`hidden lg:inline-block px-2 py-0.5 text-[10px] font-sans font-semibold shrink-0 ${
+                isGlass
+                  ? 'rounded-full bg-white/10 text-white/80 border border-white/15'
+                  : 'rounded-md bg-cat-surface0 text-cat-subtext0 border border-cat-surface1/40'
+              }`}
+            >
               {qualityLabel}
             </span>
           )}
@@ -272,15 +311,27 @@ export const DesktopPlayer: React.FC<DesktopPlayerProps> = ({ onToggleQueue }) =
           >
             {volume === 0 ? <VolumeX className="w-4 h-4 text-cat-red" /> : <Volume2 className="w-4 h-4" />}
           </button>
-          <input
-            type="range"
-            min={0}
-            max={1}
-            step={0.01}
-            value={volume}
-            onChange={(e) => setVolume(Number(e.target.value))}
-            className="w-20 h-1 bg-cat-surface1 rounded-lg appearance-none cursor-pointer accent-cat-peach"
-          />
+          <div className="relative flex items-center w-24">
+            {isGlass && (
+              <div className="absolute inset-x-0 h-1 rounded-full bg-white/20 overflow-hidden pointer-events-none">
+                <div
+                  className="h-full bg-white/95 rounded-full"
+                  style={{ width: `${Math.round(volume * 100)}%` }}
+                />
+              </div>
+            )}
+            <input
+              type="range"
+              min={0}
+              max={1}
+              step={0.01}
+              value={volume}
+              onChange={(e) => setVolume(Number(e.target.value))}
+              className={`relative z-10 w-full h-1 rounded-lg appearance-none cursor-pointer ${
+                isGlass ? 'bg-transparent' : 'bg-cat-surface1 accent-cat-peach'
+              }`}
+            />
+          </div>
         </div>
       </div>
 

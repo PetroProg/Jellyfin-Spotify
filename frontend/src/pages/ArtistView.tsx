@@ -39,6 +39,7 @@ import { usePlayerStore } from '../store/playerStore';
 import { useNavigationStore } from '../store/navigationStore';
 import { toast } from '../store/toastStore';
 import { useI18nStore, formatTrackCount } from '../store/i18nStore';
+import { useThemeStore } from '../store/themeStore';
 import {
   catalogTrackToPlayable,
   getOfflineArtistTracks,
@@ -76,6 +77,7 @@ function formatFanCount(n: number | null | undefined, lang: 'en' | 'ru'): string
 
 export const ArtistView: React.FC<ArtistViewProps> = ({ artistName, onBack }) => {
   const { lang, t } = useI18nStore();
+  const isGlass = useThemeStore((s) => s.theme === 'liquid-glass');
   const openArtist = useNavigationStore((s) => s.openArtist);
   const {
     currentTrack,
@@ -925,7 +927,13 @@ export const ArtistView: React.FC<ArtistViewProps> = ({ artistName, onBack }) =>
       className="flex-1 overflow-y-auto custom-scrollbar pb-36 md:pb-12 select-none"
     >
       {/* Hero Banner */}
-      <div className="relative bg-gradient-to-b from-cat-mauve/20 via-cat-mantle/70 to-cat-base px-4 md:px-8 pt-4 pb-6 border-b border-cat-surface0/40">
+      <div
+        className={`relative px-4 md:px-8 pt-4 pb-6 border-b ${
+          isGlass
+            ? 'bg-gradient-to-b from-white/[0.06] via-transparent to-transparent border-white/12'
+            : 'bg-gradient-to-b from-cat-mauve/20 via-cat-mantle/70 to-cat-base border-cat-surface0/40'
+        }`}
+      >
         {onBack && (
           <button
             onClick={onBack}

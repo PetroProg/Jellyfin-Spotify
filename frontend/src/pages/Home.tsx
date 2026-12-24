@@ -7,6 +7,7 @@ import { apiRequest } from '../api/client';
 import { toast } from '../store/toastStore';
 import { usePlayerStore } from '../store/playerStore';
 import { useI18nStore, formatTrackCount } from '../store/i18nStore';
+import { useThemeStore } from '../store/themeStore';
 
 interface HomeProps {
   playlists: Playlist[];
@@ -69,6 +70,29 @@ export const Home: React.FC<HomeProps> = ({
 }) => {
   const { user } = useAuthStore();
   const { lang, t, td } = useI18nStore();
+  const isGlass = useThemeStore((s) => s.theme === 'liquid-glass');
+
+  const getTimeGreeting = () => {
+    const h = new Date().getHours();
+    if (h >= 5 && h < 12) return t('Good morning', 'Доброе утро');
+    if (h >= 12 && h < 18) return t('Good afternoon', 'Добрый день');
+    if (h >= 18 && h < 23) return t('Good evening', 'Добрый вечер');
+    return t('Good night', 'Доброй ночи');
+  };
+
+  const quickPlayPlaylist = async (e: React.MouseEvent, playlistId: number) => {
+    e.stopPropagation();
+    try {
+      const res = await apiRequest<{ tracks: Track[] }>(`/playlists/${playlistId}`);
+      if (res.tracks && res.tracks.length > 0) {
+        usePlayerStore.getState().playTrack(res.tracks[0], res.tracks, 0, playlistId);
+      } else {
+        onSelectPlaylist(playlistId);
+      }
+    } catch (_) {
+      onSelectPlaylist(playlistId);
+    }
+  };
   const [dailyMixes, setDailyMixes] = useState<Playlist[]>(() => {
     try {
       const raw = localStorage.getItem(DAILY_MIXES_CACHE_KEY);
@@ -148,19 +172,28 @@ export const Home: React.FC<HomeProps> = ({
   return (
     <div
       ref={containerRef}
-      className="flex-1 w-full max-w-full overflow-y-auto overflow-x-hidden px-4 md:px-8 py-6 pb-28 md:pb-24 select-none custom-scrollbar"
+      className={`flex-1 w-full max-w-full overflow-y-auto overflow-x-hidden px-4 md:px-8 py-6 md:pb-24 select-none custom-scrollbar ${
+        isGlass ? 'pb-40' : 'pb-28'
+      }`}
     >
       {/* Header Greeting */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-8">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-7">
         <div>
-          <h1 className="text-2xl md:text-3xl font-extrabold text-cat-text">
-            {t(
-              `Hello, ${user?.display_name || user?.username || 'Music Lover'}! 👋`,
-              `Привет, ${user?.display_name || user?.username || 'Музыкант'}! 👋`
-            )}
+          <h1 className={`font-extrabold text-cat-text tracking-tight ${isGlass ? 'text-3xl md:text-4xl' : 'text-2xl md:text-3xl'}`}>
+            {isGlass
+              ? getTimeGreeting()
+              : t(
+                  `Hello, ${user?.display_name || user?.username || 'Music Lover'}! 👋`,
+                  `Привет, ${user?.display_name || user?.username || 'Музыкант'}! 👋`
+                )}
           </h1>
           <p className="text-xs text-cat-subtext0 mt-1">
-            {t('Your personal high-quality music library', 'Твоя личная библиотека музыки в высоком качестве')}
+            {isGlass
+              ? t(
+                  `Welcome back, ${user?.display_name || user?.username || 'Music Lover'}`,
+                  `С возвращением, ${user?.display_name || user?.username || 'Музыкант'}`
+                )
+              : t('Your personal high-quality music library', 'Твоя личная библиотека музыки в высоком качестве')}
           </p>
         </div>
 
@@ -168,14 +201,22 @@ export const Home: React.FC<HomeProps> = ({
         <div className="flex items-center gap-2">
           <button
             onClick={onOpenImport}
-            className="flex items-center gap-1.5 px-4 py-2.5 rounded-2xl bg-cat-mauve text-cat-base text-xs font-bold hover:opacity-95 active:scale-95 transition-all shadow-md"
+            className={`flex items-center gap-1.5 px-4 py-2.5 text-xs font-bold active:scale-95 transition-all ${
+              isGlass
+                ? 'lg-play-btn rounded-full'
+                : 'rounded-2xl bg-cat-mauve text-cat-base hover:opacity-95 shadow-md'
+            }`}
           >
             <Download className="w-4 h-4" />
             {t('Import Spotify', 'Импорт Spotify')}
           </button>
           <button
             onClick={onCreatePlaylist}
-            className="flex items-center gap-1.5 px-4 py-2.5 rounded-2xl bg-cat-surface0 hover:bg-cat-surface1 text-cat-text text-xs font-bold active:scale-95 transition-all"
+            className={`flex items-center gap-1.5 px-4 py-2.5 text-xs font-bold active:scale-95 transition-all ${
+              isGlass
+                ? 'lg-pill rounded-full text-white'
+                : 'rounded-2xl bg-cat-surface0 hover:bg-cat-surface1 text-cat-text'
+            }`}
           >
             <Plus className="w-4 h-4 text-cat-mauve" />
             {t('New Playlist', 'Новый плейлист')}
@@ -183,36 +224,104 @@ export const Home: React.FC<HomeProps> = ({
         </div>
       </div>
 
-      {/* Featured Banners */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 mb-8">
-        {/* Liked Card */}
-        <div
-          onClick={onOpenLiked}
-          className="bg-gradient-to-br from-cat-mauve/20 to-cat-pink/20 hover:from-cat-mauve/30 hover:to-cat-pink/30 border border-cat-mauve/30 rounded-3xl p-5 cursor-pointer transition-all active:scale-[0.99] flex items-center gap-4"
-        >
-          <div className="w-14 h-14 rounded-2xl bg-gradient-to-br from-cat-mauve to-cat-pink flex items-center justify-center text-cat-base shadow-lg flex-shrink-0">
-            <Heart className="w-7 h-7 fill-current" />
+      {/* Featured Banners / Rustify Liquid Glass Quick-Access Pills */}
+      {isGlass ? (
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 mb-9">
+          {/* Liked Songs Quick Pill */}
+          <div
+            onClick={onOpenLiked}
+            className="group lg-card rounded-2xl p-2.5 pr-3.5 cursor-pointer transition-all active:scale-[0.99] flex items-center gap-3.5"
+          >
+            <div className="w-12 h-12 rounded-xl bg-gradient-to-br from-[#d9c8ff] via-[#f2a6d6] to-[#f48da8] flex items-center justify-center text-[#181622] shadow-lg flex-shrink-0">
+              <Heart className="w-6 h-6 fill-current" />
+            </div>
+            <div className="min-w-0 flex-1">
+              <h3 className="font-bold text-sm text-white truncate">{t('Liked Songs', 'Любимые треки')}</h3>
+              <p className="text-xs text-white/65 truncate">{t('Your collection', 'Твоя коллекция')}</p>
+            </div>
+            <div className="w-9 h-9 rounded-full lg-play-btn flex items-center justify-center shrink-0 opacity-90 group-hover:opacity-100 group-hover:scale-105 transition-all">
+              <Play className="w-4 h-4 fill-current ml-0.5" />
+            </div>
           </div>
-          <div>
-            <h3 className="font-bold text-base text-cat-text">{t('Liked Songs', 'Любимые треки')}</h3>
-            <p className="text-xs text-cat-subtext0 mt-0.5">{t('Your collection', 'Твоя коллекция')}</p>
-          </div>
-        </div>
 
-        {/* Spotify Import Card */}
-        <div
-          onClick={onOpenImport}
-          className="bg-gradient-to-br from-cat-green/20 to-cat-teal/20 hover:from-cat-green/30 hover:to-cat-teal/30 border border-cat-green/30 rounded-3xl p-5 cursor-pointer transition-all active:scale-[0.99] flex items-center gap-4"
-        >
-          <div className="w-14 h-14 rounded-2xl bg-gradient-to-br from-cat-green to-cat-teal flex items-center justify-center text-cat-base shadow-lg flex-shrink-0">
-            <Download className="w-7 h-7" />
+          {/* Import Playlist Quick Pill */}
+          <div
+            onClick={onOpenImport}
+            className="group lg-card rounded-2xl p-2.5 pr-3.5 cursor-pointer transition-all active:scale-[0.99] flex items-center gap-3.5"
+          >
+            <div className="w-12 h-12 rounded-xl bg-gradient-to-br from-[#a8ebb8] to-[#8be0d4] flex items-center justify-center text-[#181622] shadow-lg flex-shrink-0">
+              <Download className="w-6 h-6" />
+            </div>
+            <div className="min-w-0 flex-1">
+              <h3 className="font-bold text-sm text-white truncate">{t('Import Playlist', 'Импорт плейлиста')}</h3>
+              <p className="text-xs text-white/65 truncate">{t('Paste a Spotify link', 'Вставить ссылку Spotify')}</p>
+            </div>
+            <div className="w-9 h-9 rounded-full lg-pill flex items-center justify-center shrink-0 text-white/85 group-hover:scale-105 transition-all">
+              <Plus className="w-4 h-4" />
+            </div>
           </div>
-          <div>
-            <h3 className="font-bold text-base text-cat-text">{t('Import Playlist', 'Импорт плейлиста')}</h3>
-            <p className="text-xs text-cat-subtext0 mt-0.5">{t('Paste a Spotify link', 'Вставить ссылку Spotify')}</p>
+
+          {/* Top 4 Quick Playlists */}
+          {playlists.slice(0, 4).map((playlist) => (
+            <div
+              key={`quick-${playlist.id}`}
+              onClick={() => onSelectPlaylist(playlist.id)}
+              className="group lg-card rounded-2xl p-2.5 pr-3.5 cursor-pointer transition-all active:scale-[0.99] flex items-center gap-3.5"
+            >
+              <div className="w-12 h-12 rounded-xl bg-white/10 overflow-hidden flex items-center justify-center border border-white/15 shadow-md flex-shrink-0">
+                {playlist.cover_url ? (
+                  <img src={playlist.cover_url} alt="" className="w-full h-full object-cover" />
+                ) : (
+                  <Music2 className="w-5 h-5 text-cat-mauve" />
+                )}
+              </div>
+              <div className="min-w-0 flex-1">
+                <h3 className="font-bold text-sm text-white truncate">{td(playlist.name)}</h3>
+                <p className="text-xs text-white/65 truncate">
+                  {playlist.track_count ? formatTrackCount(playlist.track_count, lang) : t('Playlist', 'Плейлист')}
+                </p>
+              </div>
+              <button
+                onClick={(e) => quickPlayPlaylist(e, playlist.id)}
+                title={t('Play playlist', 'Включить плейлист')}
+                className="w-9 h-9 rounded-full lg-play-btn flex items-center justify-center shrink-0 opacity-90 group-hover:opacity-100 group-hover:scale-105 active:scale-95 transition-all"
+              >
+                <Play className="w-4 h-4 fill-current ml-0.5" />
+              </button>
+            </div>
+          ))}
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 mb-8">
+          {/* Liked Card */}
+          <div
+            onClick={onOpenLiked}
+            className="bg-gradient-to-br from-cat-mauve/20 to-cat-pink/20 hover:from-cat-mauve/30 hover:to-cat-pink/30 border border-cat-mauve/30 rounded-3xl p-5 cursor-pointer transition-all active:scale-[0.99] flex items-center gap-4"
+          >
+            <div className="w-14 h-14 rounded-2xl bg-gradient-to-br from-cat-mauve to-cat-pink flex items-center justify-center text-cat-base shadow-lg flex-shrink-0">
+              <Heart className="w-7 h-7 fill-current" />
+            </div>
+            <div>
+              <h3 className="font-bold text-base text-cat-text">{t('Liked Songs', 'Любимые треки')}</h3>
+              <p className="text-xs text-cat-subtext0 mt-0.5">{t('Your collection', 'Твоя коллекция')}</p>
+            </div>
+          </div>
+
+          {/* Spotify Import Card */}
+          <div
+            onClick={onOpenImport}
+            className="bg-gradient-to-br from-cat-green/20 to-cat-teal/20 hover:from-cat-green/30 hover:to-cat-teal/30 border border-cat-green/30 rounded-3xl p-5 cursor-pointer transition-all active:scale-[0.99] flex items-center gap-4"
+          >
+            <div className="w-14 h-14 rounded-2xl bg-gradient-to-br from-cat-green to-cat-teal flex items-center justify-center text-cat-base shadow-lg flex-shrink-0">
+              <Download className="w-7 h-7" />
+            </div>
+            <div>
+              <h3 className="font-bold text-base text-cat-text">{t('Import Playlist', 'Импорт плейлиста')}</h3>
+              <p className="text-xs text-cat-subtext0 mt-0.5">{t('Paste a Spotify link', 'Вставить ссылку Spotify')}</p>
+            </div>
           </div>
         </div>
-      </div>
+      )}
 
       {/* Daily Mixes Section ("Made for You • Daily Mixes") */}
       {(loadingMixes || dailyMixes.length > 0) && (
@@ -236,7 +345,11 @@ export const Home: React.FC<HomeProps> = ({
             <button
               onClick={handleRefreshMixes}
               disabled={refreshingMixes || loadingMixes}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-cat-surface0 hover:bg-cat-surface1 text-cat-subtext1 hover:text-cat-text text-xs font-medium transition-all active:scale-95 disabled:opacity-50 cursor-pointer"
+              className={`flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium transition-all active:scale-95 disabled:opacity-50 cursor-pointer ${
+                isGlass
+                  ? 'lg-pill rounded-full text-white/85 hover:text-white'
+                  : 'rounded-xl bg-cat-surface0 hover:bg-cat-surface1 text-cat-subtext1 hover:text-cat-text'
+              }`}
               title={t('Generate fresh Daily Mixes', 'Сгенерировать свежие Плейлисты дня')}
             >
               <RefreshCw className={`w-3.5 h-3.5 ${refreshingMixes ? 'animate-spin text-cat-mauve' : ''}`} />
@@ -273,7 +386,11 @@ export const Home: React.FC<HomeProps> = ({
                   <div
                     key={mix.id}
                     onClick={() => onSelectPlaylist(mix.id)}
-                    className={`group bg-gradient-to-b ${accent.glow} hover:bg-cat-surface0/70 p-3 rounded-2xl border ${accent.border} cursor-pointer transition-all active:scale-[0.98] flex flex-col`}
+                    className={`group p-3 rounded-2xl cursor-pointer transition-all active:scale-[0.98] flex flex-col ${
+                      isGlass
+                        ? 'lg-card'
+                        : `bg-gradient-to-b ${accent.glow} hover:bg-cat-surface0/70 border ${accent.border}`
+                    }`}
                   >
                     <div className="aspect-square rounded-xl bg-cat-surface0 overflow-hidden mb-3 relative flex items-center justify-center shadow-lg">
                       {mix.cover_url ? (
@@ -302,20 +419,10 @@ export const Home: React.FC<HomeProps> = ({
 
                       {/* Play Button Hover */}
                       <button
-                        onClick={async (e) => {
-                          e.stopPropagation();
-                          try {
-                            const res = await apiRequest<{ tracks: Track[] }>(`/playlists/${mix.id}`);
-                            if (res.tracks && res.tracks.length > 0) {
-                              usePlayerStore.getState().playTrack(res.tracks[0], res.tracks, 0, mix.id);
-                            } else {
-                              onSelectPlaylist(mix.id);
-                            }
-                          } catch (_) {
-                            onSelectPlaylist(mix.id);
-                          }
-                        }}
-                        className="absolute right-2 bottom-8 w-9 h-9 rounded-full bg-cat-mauve text-cat-base flex items-center justify-center shadow-xl opacity-0 group-hover:opacity-100 transition-opacity translate-y-1 group-hover:translate-y-0 duration-200 hover:scale-105 active:scale-95 z-10"
+                        onClick={(e) => quickPlayPlaylist(e, mix.id)}
+                        className={`absolute right-2 bottom-8 w-9 h-9 rounded-full flex items-center justify-center shadow-xl opacity-0 group-hover:opacity-100 transition-all translate-y-1 group-hover:translate-y-0 duration-200 hover:scale-105 active:scale-95 z-10 ${
+                          isGlass ? 'lg-play-btn' : 'bg-cat-mauve text-cat-base'
+                        }`}
                         title={t('Play Daily Mix', 'Включить микс дня')}
                       >
                         <Play className="w-4 h-4 fill-current ml-0.5" />
@@ -402,7 +509,11 @@ export const Home: React.FC<HomeProps> = ({
               <div
                 key={playlist.id}
                 onClick={() => onSelectPlaylist(playlist.id)}
-                className="group bg-cat-mantle hover:bg-cat-surface0/60 p-3 rounded-2xl border border-cat-surface0/50 cursor-pointer transition-all active:scale-[0.98]"
+                className={`group p-3 rounded-2xl cursor-pointer transition-all active:scale-[0.98] ${
+                  isGlass
+                    ? 'lg-card'
+                    : 'bg-cat-mantle hover:bg-cat-surface0/60 border border-cat-surface0/50'
+                }`}
               >
                 <div className="aspect-square rounded-xl bg-cat-surface0 overflow-hidden mb-3 relative flex items-center justify-center shadow-md">
                   {playlist.cover_url ? (
@@ -414,9 +525,14 @@ export const Home: React.FC<HomeProps> = ({
                   ) : (
                     <Music2 className="w-10 h-10 text-cat-mauve/50" />
                   )}
-                  <div className="absolute right-2 bottom-2 w-9 h-9 rounded-full bg-cat-mauve text-cat-base flex items-center justify-center shadow-lg opacity-0 group-hover:opacity-100 transition-opacity translate-y-1 group-hover:translate-y-0 duration-200">
+                  <button
+                    onClick={(e) => quickPlayPlaylist(e, playlist.id)}
+                    className={`absolute right-2 bottom-2 w-9 h-9 rounded-full flex items-center justify-center shadow-lg opacity-0 group-hover:opacity-100 transition-all translate-y-1 group-hover:translate-y-0 duration-200 ${
+                      isGlass ? 'lg-play-btn' : 'bg-cat-mauve text-cat-base'
+                    }`}
+                  >
                     <Play className="w-4 h-4 fill-current ml-0.5" />
-                  </div>
+                  </button>
                 </div>
                 <h3 className="font-semibold text-sm text-cat-text truncate">{td(playlist.name)}</h3>
                 <p className="text-xs text-cat-subtext0 truncate mt-0.5">

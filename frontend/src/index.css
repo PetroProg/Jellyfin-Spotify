@@ -2,6 +2,239 @@
 @tailwind components;
 @tailwind utilities;
 
+/* ============================================================================
+   Theme Tokens: Catppuccin Mocha (Classic) & Liquid Glass (Rustify-inspired)
+   ============================================================================ */
+:root,
+[data-theme="catppuccin"] {
+  --cat-base: 30 30 46;         /* #1e1e2e */
+  --cat-mantle: 24 24 37;       /* #181825 */
+  --cat-crust: 17 17 27;        /* #11111b */
+  --cat-surface0: 49 50 68;     /* #313244 */
+  --cat-surface1: 69 71 90;     /* #45475a */
+  --cat-surface2: 88 91 112;    /* #585b70 */
+  --cat-overlay0: 108 112 134;  /* #6c7086 */
+  --cat-subtext0: 166 173 200;  /* #a6adc8 */
+  --cat-subtext1: 186 194 222;  /* #bac2de */
+  --cat-text: 205 214 244;      /* #cdd6f4 */
+  --cat-lavender: 180 190 254;  /* #b4befe */
+  --cat-mauve: 203 166 247;     /* #cba6f7 */
+  --cat-pink: 245 194 231;      /* #f5c2e7 */
+  --cat-peach: 250 179 135;     /* #fab387 */
+  --cat-yellow: 249 226 175;    /* #f9e2af */
+  --cat-green: 166 227 161;     /* #a6e3a1 */
+  --cat-teal: 148 226 213;      /* #94e2d5 */
+  --cat-sapphire: 116 199 236;  /* #74c7ec */
+  --cat-blue: 137 180 250;      /* #89b4fa */
+  --cat-red: 243 139 168;       /* #f38ba8 */
+}
+
+[data-theme="liquid-glass"] {
+  --cat-base: 26 25 34;         /* deep neutral obsidian base fallback */
+  --cat-mantle: 32 31 41;       /* smoked glass dark slate */
+  --cat-crust: 16 16 22;        /* deepest shadow tone */
+  --cat-surface0: 66 65 78;     /* frosted glass fill */
+  --cat-surface1: 112 110 128;  /* subtle glass rim/hover */
+  --cat-surface2: 142 140 160;  /* elevated glass highlight */
+  --cat-overlay0: 165 164 182;  /* subtle muted overlay */
+  --cat-subtext0: 196 195 210;  /* crisp silver-gray secondary text */
+  --cat-subtext1: 222 221 234;  /* lighter secondary text */
+  --cat-text: 248 248 252;      /* luminous crisp white text */
+  --cat-lavender: 212 200 255;  /* soft pastel lilac */
+  --cat-mauve: 229 221 255;     /* Rustify signature luminous soft lavender-white */
+  --cat-pink: 244 176 218;      /* delicate glass rose */
+  --cat-peach: 248 192 152;     /* warm frosted peach */
+  --cat-yellow: 248 232 180;    /* soft warm amber */
+  --cat-green: 168 235 184;     /* Rustify verified mint-green */
+  --cat-teal: 158 232 222;      /* clear aqua */
+  --cat-sapphire: 146 210 248;  /* frosted sky */
+  --cat-blue: 166 198 255;      /* frosted periwinkle */
+  --cat-red: 246 146 172;       /* soft coral-rose like heart */
+
+  color-scheme: dark;
+}
+
+/* ============================================================================
+   Liquid Glass Materials & Surfaces (active ONLY under data-theme="liquid-glass")
+   ============================================================================ */
+[data-theme="liquid-glass"] .lg-panel {
+  background: linear-gradient(
+    165deg,
+    rgba(30, 30, 38, 0.62) 0%,
+    rgba(22, 22, 29, 0.54) 100%
+  );
+  backdrop-filter: blur(36px) saturate(175%);
+  -webkit-backdrop-filter: blur(36px) saturate(175%);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow:
+    0 18px 48px rgba(0, 0, 0, 0.38),
+    inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.05);
+}
+
+[data-theme="liquid-glass"] .lg-dock {
+  background: linear-gradient(
+    180deg,
+    rgba(34, 33, 44, 0.64) 0%,
+    rgba(24, 23, 32, 0.72) 100%
+  );
+  backdrop-filter: blur(40px) saturate(185%);
+  -webkit-backdrop-filter: blur(40px) saturate(185%);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  box-shadow:
+    0 16px 40px rgba(0, 0, 0, 0.42),
+    inset 0 1px 0 rgba(255, 255, 255, 0.24),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.06);
+}
+
+[data-theme="liquid-glass"] .lg-card {
+  background: linear-gradient(
+    150deg,
+    rgba(255, 255, 255, 0.11) 0%,
+    rgba(255, 255, 255, 0.055) 100%
+  );
+  backdrop-filter: blur(24px) saturate(155%);
+  -webkit-backdrop-filter: blur(24px) saturate(155%);
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  box-shadow:
+    0 10px 28px rgba(0, 0, 0, 0.22),
+    inset 0 1px 0 rgba(255, 255, 255, 0.2);
+}
+
+[data-theme="liquid-glass"] .lg-card:hover {
+  background: linear-gradient(
+    150deg,
+    rgba(255, 255, 255, 0.16) 0%,
+    rgba(255, 255, 255, 0.09) 100%
+  );
+  border-color: rgba(255, 255, 255, 0.24);
+  box-shadow:
+    0 14px 34px rgba(0, 0, 0, 0.28),
+    inset 0 1px 0 rgba(255, 255, 255, 0.28);
+}
+
+[data-theme="liquid-glass"] .lg-pill {
+  background: rgba(255, 255, 255, 0.10);
+  backdrop-filter: blur(20px) saturate(150%);
+  -webkit-backdrop-filter: blur(20px) saturate(150%);
+  border: 1px solid rgba(255, 255, 255, 0.17);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22);
+}
+
+[data-theme="liquid-glass"] .lg-pill:hover {
+  background: rgba(255, 255, 255, 0.16);
+  border-color: rgba(255, 255, 255, 0.26);
+}
+
+[data-theme="liquid-glass"] .lg-pill-active {
+  background: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.22) 0%,
+    rgba(229, 221, 255, 0.14) 100%
+  );
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  box-shadow:
+    0 4px 16px rgba(0, 0, 0, 0.18),
+    inset 0 1px 0 rgba(255, 255, 255, 0.34);
+  color: #ffffff;
+}
+
+[data-theme="liquid-glass"] .lg-play-btn {
+  background: linear-gradient(180deg, #f3efff 0%, #dcd1ff 100%);
+  color: #181622;
+  box-shadow:
+    0 6px 20px rgba(206, 190, 255, 0.32),
+    inset 0 1px 0 rgba(255, 255, 255, 0.85);
+}
+
+[data-theme="liquid-glass"] .lg-play-btn:hover {
+  filter: brightness(1.05);
+  box-shadow:
+    0 8px 24px rgba(214, 200, 255, 0.45),
+    inset 0 1px 0 rgba(255, 255, 255, 0.95);
+}
+
+/* Global frosted glass harmonization for existing sections, modals & drawers */
+[data-theme="liquid-glass"] section.bg-cat-mantle,
+[data-theme="liquid-glass"] div.bg-cat-mantle.rounded-3xl,
+[data-theme="liquid-glass"] div.bg-cat-mantle\/95 {
+  background-color: rgba(28, 27, 37, 0.56);
+  backdrop-filter: blur(28px) saturate(165%);
+  -webkit-backdrop-filter: blur(28px) saturate(165%);
+  border-color: rgba(255, 255, 255, 0.15);
+  box-shadow:
+    0 14px 36px rgba(0, 0, 0, 0.28),
+    inset 0 1px 0 rgba(255, 255, 255, 0.18);
+}
+
+/* Form inputs & textareas in Liquid Glass */
+[data-theme="liquid-glass"] input[type="text"],
+[data-theme="liquid-glass"] input[type="password"],
+[data-theme="liquid-glass"] input[type="search"],
+[data-theme="liquid-glass"] input[type="url"],
+[data-theme="liquid-glass"] input[type="number"],
+[data-theme="liquid-glass"] textarea,
+[data-theme="liquid-glass"] select {
+  background-color: rgba(18, 18, 25, 0.45);
+  border-color: rgba(255, 255, 255, 0.16);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.22);
+}
+
+[data-theme="liquid-glass"] input[type="text"]:focus,
+[data-theme="liquid-glass"] input[type="password"]:focus,
+[data-theme="liquid-glass"] input[type="search"]:focus,
+[data-theme="liquid-glass"] input[type="url"]:focus,
+[data-theme="liquid-glass"] textarea:focus,
+[data-theme="liquid-glass"] select:focus {
+  border-color: rgba(229, 221, 255, 0.55);
+  background-color: rgba(18, 18, 25, 0.58);
+}
+
+/* Sleek Rustify-style white pill range sliders in Liquid Glass */
+[data-theme="liquid-glass"] input[type="range"] {
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+[data-theme="liquid-glass"] input[type="range"]::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 9999px;
+}
+
+[data-theme="liquid-glass"] input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  margin-top: -5px;
+  border-radius: 9999px;
+  background: #ffffff;
+  border: 1px solid rgba(255, 255, 255, 0.9);
+  box-shadow:
+    0 2px 8px rgba(0, 0, 0, 0.35),
+    0 0 10px rgba(229, 221, 255, 0.45);
+  transition: transform 0.15s ease, box-shadow 0.15s ease;
+}
+
+[data-theme="liquid-glass"] input[type="range"]:hover::-webkit-slider-thumb,
+[data-theme="liquid-glass"] input[type="range"]:active::-webkit-slider-thumb {
+  transform: scale(1.18);
+  box-shadow:
+    0 2px 10px rgba(0, 0, 0, 0.4),
+    0 0 14px rgba(229, 221, 255, 0.7);
+}
+
+[data-theme="liquid-glass"] input[type="range"]::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border-radius: 9999px;
+  background: #ffffff;
+  border: 1px solid rgba(255, 255, 255, 0.9);
+  box-shadow:
+    0 2px 8px rgba(0, 0, 0, 0.35),
+    0 0 10px rgba(229, 221, 255, 0.45);
+}
+
 @layer utilities {
   .custom-scrollbar::-webkit-scrollbar {
     width: 6px;
@@ -11,11 +244,25 @@
     background: transparent;
   }
   .custom-scrollbar::-webkit-scrollbar-thumb {
-    background: #313244;
+    background: rgb(var(--cat-surface0));
     border-radius: 9999px;
   }
   .custom-scrollbar::-webkit-scrollbar-thumb:hover {
-    background: #45475a;
+    background: rgb(var(--cat-surface1));
+  }
+}
+
+[data-theme="liquid-glass"] .custom-scrollbar::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.20);
+}
+[data-theme="liquid-glass"] .custom-scrollbar::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.34);
+}
+
+/* Extra bottom scroll breathing room on mobile in Liquid Glass for floating dock */
+@media (max-width: 767px) {
+  [data-theme="liquid-glass"] main > div.pb-28 {
+    padding-bottom: 9.5rem;
   }
 }
 
