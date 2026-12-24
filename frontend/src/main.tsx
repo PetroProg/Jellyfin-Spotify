@@ -4,11 +4,14 @@ import ReactDOM from 'react-dom/client';
 import { registerSW } from 'virtual:pwa-register';
 import { isPlaybackActive } from './store/playerStore';
 import { diag } from './utils/playbackDiag';
+import {
+  isPwaUpdatePostponed,
+  registerPwaUpdateController,
+  setPwaRegistration,
+  setPwaUpdatePostponed,
+} from './utils/pwaUpdate';
 import App from './App';
 import './index.css';
-
-// Flag indicating that an update was detected while songs were playing and must be deferred
-let updatePostponed = false;
 
 // PWA update handler: checks for updates on startup, focus, and back online
 const updateSW = registerSW({
@@ -17,11 +20,12 @@ const updateSW = registerSW({
     if (isPlaybackActive()) {
       console.log('[PWA] New version available, but songs are currently playing. Postponing update until browser reload.');
       diag('[pwa] update ready — deferred while playing');
-      updatePostponed = true;
+      setPwaUpdatePostponed(true);
       return;
     }
     console.log('[PWA] New version available, reloading to apply updates...');
     diag('[pwa] applying SW update (idle)', true);
+    setPwaUpdatePostponed(false);
     updateSW(true);
   },
   onOfflineReady() {
@@ -29,10 +33,12 @@ const updateSW = registerSW({
   },
   onRegistered(registration?: ServiceWorkerRegistration) {
     if (registration) {
+      setPwaRegistration(registration);
       // If a new worker is waiting and no songs are playing, activate immediately
       if (registration.waiting && !isPlaybackActive()) {
         console.log('[PWA] Service worker waiting found on startup. Applying update...');
         diag('[pwa] applying waiting SW on startup', true);
+        setPwaUpdatePostponed(false);
         updateSW(true);
       }
 
@@ -59,13 +65,15 @@ const updateSW = registerSW({
   },
 });
 
+registerPwaUpdateController(updateSW);
+
 // Auto-reload once new service worker takes over clients
 // Suppressed if music is currently playing or if the update was postponed until manual browser reload
 if ('serviceWorker' in navigator) {
   let refreshing = false;
   navigator.serviceWorker.addEventListener('controllerchange', () => {
     if (refreshing) return;
-    if (isPlaybackActive() || updatePostponed) {
+    if (isPlaybackActive() || isPwaUpdatePostponed()) {
       console.log('[PWA] Service worker updated, but playback is active or update was postponed. Reload suppressed until browser reload.');
       return;
     }

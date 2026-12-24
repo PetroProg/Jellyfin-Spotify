@@ -12,6 +12,7 @@ import { toast } from '../store/toastStore';
 import { useOfflineStore } from '../store/offlineStore';
 import { getOfflinePlaylistData, saveOfflinePlaylistData, removeTrackFromOfflinePlaylist } from '../utils/offline';
 import { useI18nStore } from '../store/i18nStore';
+import { usePageRefresh } from '../utils/pullRefresh';
 
 interface PlaylistViewProps {
   playlistId: number;
@@ -42,6 +43,8 @@ export const PlaylistView: React.FC<PlaylistViewProps> = ({ playlistId, onBack, 
   const requestSeqRef = useRef<number>(0);
 
   const { playTrack, shufflePlay, toggleShuffle, addToQueue } = usePlayerStore();
+
+  usePageRefresh(() => loadData(true, true));
 
   const handleResume = async () => {
     if (resuming) return;

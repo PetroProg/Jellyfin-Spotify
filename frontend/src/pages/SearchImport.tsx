@@ -28,6 +28,7 @@ import { useOfflineStore } from '../store/offlineStore';
 import { toast } from '../store/toastStore';
 import { useI18nStore } from '../store/i18nStore';
 import { shouldTrackBeCachedOffline } from '../utils/offline';
+import { usePageRefresh } from '../utils/pullRefresh';
 
 interface SearchImportProps {
   onOpenPlaylist: (id: number) => void;
@@ -113,6 +114,24 @@ export const SearchImport: React.FC<SearchImportProps> = ({ onOpenPlaylist, onBa
     const interval = setInterval(loadJobs, 2500);
     return () => clearInterval(interval);
   }, []);
+
+  usePageRefresh(async () => {
+    const q = searchQuery.trim();
+    const tasks: Array<Promise<any>> = [loadJobs(), loadPlaylists()];
+    if (q) {
+      tasks.push(
+        apiRequest<{ localTracks: Track[]; spotifyTracks: SpotifySearchResult[] }>(
+          `/search?q=${encodeURIComponent(q)}`
+        )
+          .then((data) => {
+            setLocalResults(data.localTracks || []);
+            setSpotifyResults(data.spotifyTracks || []);
+          })
+          .catch(() => {})
+      );
+    }
+    await Promise.allSettled(tasks);
+  });
 
   // Debounced search effect (350ms)
   useEffect(() => {

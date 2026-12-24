@@ -56,6 +56,7 @@ import { toast, confirmDialog } from '../store/toastStore';
 import { useI18nStore } from '../store/i18nStore';
 import { useThemeStore, AppTheme } from '../store/themeStore';
 import { getDiagLogText, clearDiagLog } from '../utils/playbackDiag';
+import { usePageRefresh } from '../utils/pullRefresh';
 
 interface SettingsProps {
   onBack?: () => void;
@@ -528,6 +529,22 @@ export const Settings: React.FC<SettingsProps> = ({ onBack }) => {
       setManualGenerating(false);
     }
   };
+
+  usePageRefresh(async () => {
+    setStreamCacheStats(getStreamCacheStats());
+    const tasks: Array<Promise<any>> = [
+      getOfflineStorageUsage().then(setCacheSize),
+      loadBlacklist(),
+      loadSpotifyStatus(),
+      loadMixSchedule(),
+      loadMixPreferences(),
+      loadQualityStats(),
+    ];
+    if (isAdminAccount) {
+      tasks.push(loadAdminListeningStats());
+    }
+    await Promise.allSettled(tasks);
+  });
 
   useEffect(() => {
     getOfflineStorageUsage().then(setCacheSize);

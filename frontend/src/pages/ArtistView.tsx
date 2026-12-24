@@ -45,6 +45,7 @@ import {
   getOfflineArtistTracks,
   normalizeArtistCompare,
 } from '../utils/artistParser';
+import { usePageRefresh } from '../utils/pullRefresh';
 
 interface ArtistViewProps {
   artistName: string;
@@ -123,19 +124,21 @@ export const ArtistView: React.FC<ArtistViewProps> = ({ artistName, onBack }) =>
   const requestSeqRef = useRef(0);
   const albumReqSeqRef = useRef(0);
 
-  const loadArtist = async () => {
+  const loadArtist = async (silent = false) => {
     const seq = ++requestSeqRef.current;
-    setLoading(true);
-    setIsOfflineFallback(false);
-    setAvatarBroken(false);
-    setSelectedAlbum(null);
-    setAlbumTracksData(null);
-    setAlbumError(null);
-    setActiveTab('overview');
-    setSearchQuery('');
-    setShowAllPopularOverview(false);
-    setShowAllAlbumsOverview(false);
-    setPopularOffset(50);
+    if (!silent) {
+      setLoading(true);
+      setIsOfflineFallback(false);
+      setAvatarBroken(false);
+      setSelectedAlbum(null);
+      setAlbumTracksData(null);
+      setAlbumError(null);
+      setActiveTab('overview');
+      setSearchQuery('');
+      setShowAllPopularOverview(false);
+      setShowAllAlbumsOverview(false);
+      setPopularOffset(50);
+    }
 
     try {
       const res = await apiRequest<ArtistPageData>(
@@ -143,10 +146,13 @@ export const ArtistView: React.FC<ArtistViewProps> = ({ artistName, onBack }) =>
         { silentOffline: true, timeoutMs: 18000 }
       );
       if (seq !== requestSeqRef.current) return;
+      setIsOfflineFallback(false);
+      setAvatarBroken(false);
       setData(res);
       setPopularOffset(res.popularTracks?.length || 50);
     } catch (err: any) {
       if (seq !== requestSeqRef.current) return;
+      if (silent && data) return;
       const offlineTracks = getOfflineArtistTracks(artistName);
       setIsOfflineFallback(true);
       const fallbackCover = offlineTracks.find((tr) => tr.cover_url)?.cover_url || null;
@@ -184,6 +190,8 @@ export const ArtistView: React.FC<ArtistViewProps> = ({ artistName, onBack }) =>
   useEffect(() => {
     loadArtist();
   }, [artistName]);
+
+  usePageRefresh(() => loadArtist(true));
 
   // Real-time sync when external tracks finish downloading, update, or get blacklisted
   useEffect(() => {

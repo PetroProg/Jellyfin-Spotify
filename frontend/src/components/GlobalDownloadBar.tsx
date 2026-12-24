@@ -42,7 +42,14 @@ export const GlobalDownloadBar: React.FC<GlobalDownloadBarProps> = ({
   useEffect(() => {
     pollJobs();
     const interval = setInterval(pollJobs, 2500);
-    return () => clearInterval(interval);
+    const onSoftRefresh = () => {
+      pollJobs();
+    };
+    window.addEventListener('jellyfy:soft_refresh', onSoftRefresh);
+    return () => {
+      clearInterval(interval);
+      window.removeEventListener('jellyfy:soft_refresh', onSoftRefresh);
+    };
   }, []);
 
   const activeBackendJob = backendJobs.find((j) => j.status === 'downloading');

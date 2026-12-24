@@ -11,6 +11,7 @@ import { ScrollToTopButton } from '../components/ScrollToTopButton';
 import { usePlayerStore } from '../store/playerStore';
 import { toast, confirmDialog } from '../store/toastStore';
 import { useI18nStore, formatTrackCount } from '../store/i18nStore';
+import { usePageRefresh } from '../utils/pullRefresh';
 
 interface LikedSongsProps {
   onBack?: () => void;
@@ -54,9 +55,9 @@ export const LikedSongs: React.FC<LikedSongsProps> = ({ onBack }) => {
 
   const { playTrack, shufflePlay, toggleShuffle, addToQueue, likedTrackIds } = usePlayerStore();
 
-  const loadLikes = async () => {
+  const loadLikes = async (force = false) => {
     try {
-      const cachedVer = localStorage.getItem('jellyfy_cached_liked_version') || '';
+      const cachedVer = force ? '' : (localStorage.getItem('jellyfy_cached_liked_version') || '');
       const data = await apiRequest<{ upToDate?: boolean; version?: string; tracks?: Track[] }>(
         cachedVer ? `/likes?version=${encodeURIComponent(cachedVer)}` : '/likes',
         { silentOffline: true }
@@ -153,6 +154,10 @@ export const LikedSongs: React.FC<LikedSongsProps> = ({ onBack }) => {
     const interval = setInterval(pollJobs, 2500);
     return () => clearInterval(interval);
   }, []);
+
+  usePageRefresh(async () => {
+    await Promise.allSettled([loadLikes(true), pollJobs()]);
+  });
 
   // When Spotify is actively downloading liked tracks, live-refresh the track list
   useEffect(() => {

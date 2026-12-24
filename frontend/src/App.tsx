@@ -26,11 +26,15 @@ import { ConfirmModal } from './components/ConfirmModal';
 import { PlaylistTrashModal } from './components/PlaylistTrashModal';
 import { DevicePickerModal } from './components/DevicePickerModal';
 import { LiquidBackdrop } from './components/LiquidBackdrop';
+import { PullToRefresh } from './components/PullToRefresh';
 import { useThemeStore } from './store/themeStore';
 import { toast } from './store/toastStore';
 import { useSyncStore } from './store/syncStore';
 import { getAllOfflinePlaylists, getAllPlaylistsCache, saveAllPlaylistsCache } from './utils/offline';
 import { shouldAvoidBackgroundOfflineSync } from './utils/networkQuality';
+import { drainOutbox } from './utils/outbox';
+import { checkAndApplyPwaUpdateIfIdle } from './utils/pwaUpdate';
+import { runRegisteredPageRefreshes } from './utils/pullRefresh';
 import { useI18nStore, tr } from './store/i18nStore';
 
 export const App: React.FC = () => {
@@ -65,6 +69,7 @@ export const App: React.FC = () => {
   const [trashCount, setTrashCount] = useState(0);
 
   const isFullPlayerOpen = usePlayerStore((s) => s.isFullPlayerOpen);
+  const isDevicePickerOpen = useSyncStore((s) => s.isDevicePickerOpen);
 
   const modalsRef = useRef({ showCreateModal, showTrashModal, isQueueOpen });
   useEffect(() => {
@@ -405,6 +410,27 @@ export const App: React.FC = () => {
     }
   };
 
+  const handlePullToRefresh = async () => {
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      toast.info(
+        t('Offline mode — showing cached data', 'Офлайн-режим — показаны кэшированные данные')
+      );
+      return;
+    }
+
+    // Check for PWA update; if playback is idle and a new version is waiting, apply it cleanly
+    const updatingPwa = await checkAndApplyPwaUpdateIfIdle();
+    if (updatingPwa) return;
+
+    await Promise.allSettled([
+      drainOutbox().catch(() => {}),
+      fetchMe(),
+      loadPlaylists(),
+      usePlayerStore.getState().loadLikes(),
+      runRegisteredPageRefreshes(),
+    ]);
+  };
+
   if (isLoading) {
     return (
       <div className={`min-h-screen relative flex items-center justify-center text-cat-subtext0 text-sm ${isGlass ? 'bg-transparent' : 'bg-cat-base'}`}>
@@ -451,54 +477,59 @@ export const App: React.FC = () => {
 
         {/* Center Main Content Area */}
         <main className={`flex-1 flex flex-col min-w-0 relative overflow-hidden ${isGlass ? 'bg-transparent' : 'bg-cat-base'}`}>
-          {currentTab === 'home' && (
-            <Home
-              playlists={playlists}
-              trashCount={trashCount}
-              onOpenTrash={() => setShowTrashModal(true)}
-              onSelectPlaylist={handleSelectPlaylist}
-              onCreatePlaylist={() => setShowCreateModal(true)}
-              onOpenImport={() => navigateTo('search', null, true)}
-              onOpenLiked={() => navigateTo('liked', null, true)}
-            />
-          )}
+          <PullToRefresh
+            onRefresh={handlePullToRefresh}
+            disabled={isFullPlayerOpen || isQueueOpen || showCreateModal || showTrashModal || isDevicePickerOpen}
+          >
+            {currentTab === 'home' && (
+              <Home
+                playlists={playlists}
+                trashCount={trashCount}
+                onOpenTrash={() => setShowTrashModal(true)}
+                onSelectPlaylist={handleSelectPlaylist}
+                onCreatePlaylist={() => setShowCreateModal(true)}
+                onOpenImport={() => navigateTo('search', null, true)}
+                onOpenLiked={() => navigateTo('liked', null, true)}
+              />
+            )}
 
-          {currentTab === 'playlist' && selectedPlaylistId && (
-            <PlaylistView
-              key={selectedPlaylistId}
-              playlistId={selectedPlaylistId}
-              onBack={handleBack}
-              onRenamed={() => {
-                loadPlaylists();
-              }}
-              onDeleted={() => {
-                loadPlaylists();
-                navigateTo('home', null, true);
-              }}
-            />
-          )}
+            {currentTab === 'playlist' && selectedPlaylistId && (
+              <PlaylistView
+                key={selectedPlaylistId}
+                playlistId={selectedPlaylistId}
+                onBack={handleBack}
+                onRenamed={() => {
+                  loadPlaylists();
+                }}
+                onDeleted={() => {
+                  loadPlaylists();
+                  navigateTo('home', null, true);
+                }}
+              />
+            )}
 
-          {currentTab === 'search' && (
-            <SearchImport
-              onOpenPlaylist={(id) => {
-                handleSelectPlaylist(id);
-                loadPlaylists();
-              }}
-              onBack={handleBack}
-            />
-          )}
+            {currentTab === 'search' && (
+              <SearchImport
+                onOpenPlaylist={(id) => {
+                  handleSelectPlaylist(id);
+                  loadPlaylists();
+                }}
+                onBack={handleBack}
+              />
+            )}
 
-          {currentTab === 'liked' && <LikedSongs onBack={handleBack} />}
+            {currentTab === 'liked' && <LikedSongs onBack={handleBack} />}
 
-          {currentTab === 'artist' && selectedArtistName && (
-            <ArtistView
-              key={selectedArtistName}
-              artistName={selectedArtistName}
-              onBack={handleBack}
-            />
-          )}
+            {currentTab === 'artist' && selectedArtistName && (
+              <ArtistView
+                key={selectedArtistName}
+                artistName={selectedArtistName}
+                onBack={handleBack}
+              />
+            )}
 
-          {currentTab === 'settings' && <Settings onBack={handleBack} />}
+            {currentTab === 'settings' && <Settings onBack={handleBack} />}
+          </PullToRefresh>
         </main>
       </div>
 

@@ -8,6 +8,7 @@ import { toast } from '../store/toastStore';
 import { usePlayerStore } from '../store/playerStore';
 import { useI18nStore, formatTrackCount } from '../store/i18nStore';
 import { useThemeStore } from '../store/themeStore';
+import { usePageRefresh } from '../utils/pullRefresh';
 
 interface HomeProps {
   playlists: Playlist[];
@@ -125,6 +126,8 @@ export const Home: React.FC<HomeProps> = ({
   useEffect(() => {
     loadDailyMixes();
   }, []);
+
+  usePageRefresh(() => loadDailyMixes(true));
 
   // Poll progress while any Daily Mix is actively downloading its new tracks
   const hasActiveMixDownload = dailyMixes.some(

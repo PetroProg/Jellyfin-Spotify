@@ -2,6 +2,13 @@
 @tailwind components;
 @tailwind utilities;
 
+/* Prevent native browser pull-to-refresh hard reload (which would stop audio playback)
+   while keeping smooth custom in-app Pull-to-Refresh active */
+html,
+body {
+  overscroll-behavior-y: contain;
+}
+
 /* ============================================================================
    Theme Tokens: Catppuccin Mocha (Classic) & Liquid Glass (Rustify-inspired)
    ============================================================================ */
@@ -261,7 +268,8 @@
 
 /* Extra bottom scroll breathing room on mobile in Liquid Glass for floating dock */
 @media (max-width: 767px) {
-  [data-theme="liquid-glass"] main > div.pb-28 {
+  [data-theme="liquid-glass"] main > div.pb-28,
+  [data-theme="liquid-glass"] main [data-ptr-content] > div.pb-28 {
     padding-bottom: 9.5rem;
   }
 }
