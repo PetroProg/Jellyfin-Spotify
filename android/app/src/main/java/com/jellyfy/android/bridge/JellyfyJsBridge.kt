@@ -19,6 +19,9 @@ interface NativeAudioBridgeHandler {
     fun onBridgeOpenServerSettings()
     fun onBridgeIsIgnoringBatteryOptimizations(): Boolean
     fun onBridgeRequestIgnoreBatteryOptimizations()
+    fun onBridgeCanInstallPackages(): Boolean
+    fun onBridgeInstallUpdate(payloadJson: String)
+    fun onBridgeCancelUpdateDownload()
 }
 
 class JellyfyJsBridge(
@@ -29,6 +32,9 @@ class JellyfyJsBridge(
 
     @JavascriptInterface
     fun getAppVersion(): String = BuildConfig.VERSION_NAME
+
+    @JavascriptInterface
+    fun getAppVersionCode(): Int = BuildConfig.VERSION_CODE
 
     @JavascriptInterface
     fun setQueue(payloadJson: String) {
@@ -103,5 +109,20 @@ class JellyfyJsBridge(
     @JavascriptInterface
     fun requestIgnoreBatteryOptimizations() {
         handler.onBridgeRequestIgnoreBatteryOptimizations()
+    }
+
+    @JavascriptInterface
+    fun canInstallPackages(): Boolean {
+        return handler.onBridgeCanInstallPackages()
+    }
+
+    @JavascriptInterface
+    fun installUpdate(payloadJson: String) {
+        handler.onBridgeInstallUpdate(payloadJson)
+    }
+
+    @JavascriptInterface
+    fun cancelUpdateDownload() {
+        handler.onBridgeCancelUpdateDownload()
     }
 }

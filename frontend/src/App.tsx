@@ -27,7 +27,10 @@ import { PlaylistTrashModal } from './components/PlaylistTrashModal';
 import { DevicePickerModal } from './components/DevicePickerModal';
 import { LiquidBackdrop } from './components/LiquidBackdrop';
 import { PullToRefresh } from './components/PullToRefresh';
+import { AndroidUpdateBanner } from './components/AndroidUpdateBanner';
 import { useThemeStore } from './store/themeStore';
+import { useAndroidUpdateStore } from './store/androidUpdateStore';
+import { isNativeAndroidAudio } from './utils/nativeAudioBridge';
 import { toast } from './store/toastStore';
 import { useSyncStore } from './store/syncStore';
 import { getAllOfflinePlaylists, getAllPlaylistsCache, saveAllPlaylistsCache } from './utils/offline';
@@ -178,6 +181,7 @@ export const App: React.FC = () => {
 
   // Sync WebSocket lifecycle with user authentication and auto-sync offline playlists
   useEffect(() => {
+    useAndroidUpdateStore.getState().initListener();
     if (isAuthenticated) {
       useSyncStore.getState().initSync();
       // Auto-sync any tracks added to downloaded playlists in background (skip on cellular data-saver / 2G)
@@ -186,6 +190,12 @@ export const App: React.FC = () => {
           useOfflineStore.getState().syncAllDownloadedPlaylists();
         }
       }, 3000);
+      // Silently check for native Android APK updates on startup
+      if (isNativeAndroidAudio()) {
+        setTimeout(() => {
+          useAndroidUpdateStore.getState().checkForUpdate({ silent: true });
+        }, 2000);
+      }
     } else {
       useSyncStore.getState().disconnectSync();
     }
@@ -618,6 +628,9 @@ export const App: React.FC = () => {
 
       {/* Toast Notifications */}
       <ToastContainer />
+
+      {/* Native Android In-App Update Banner */}
+      <AndroidUpdateBanner />
 
       {/* Playlist Trash Modal (7-day recovery) */}
       <PlaylistTrashModal

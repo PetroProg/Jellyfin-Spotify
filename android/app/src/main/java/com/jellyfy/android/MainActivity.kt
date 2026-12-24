@@ -46,6 +46,7 @@ import com.google.common.util.concurrent.MoreExecutors
 import com.jellyfy.android.audio.JellyfyPlaybackService
 import com.jellyfy.android.bridge.JellyfyJsBridge
 import com.jellyfy.android.bridge.NativeAudioBridgeHandler
+import com.jellyfy.android.update.ApkUpdater
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -70,6 +71,7 @@ class MainActivity : AppCompatActivity(), NativeAudioBridgeHandler {
     private var positionTickerJob: Job? = null
     private var configuredServerUrl: String = ""
     private var isPageReady: Boolean = false
+    private lateinit var apkUpdater: ApkUpdater
 
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -114,9 +116,17 @@ class MainActivity : AppCompatActivity(), NativeAudioBridgeHandler {
             showServerSetup()
         }
 
+        apkUpdater = ApkUpdater(
+            context = this,
+            scope = lifecycleScope,
+            isAllowedOrigin = { uri -> isAllowedServerOrigin(uri) },
+            emitEvent = { payload -> emitJsEvent(payload) }
+        )
+
         setupBackNavigation()
         setupWebView()
         clearStaleWebCacheOnAppUpgrade()
+        apkUpdater.cleanupStaleFilesOnStartup()
         requestNotificationPermissionIfNeeded()
         connectMediaController()
 
@@ -132,6 +142,7 @@ class MainActivity : AppCompatActivity(), NativeAudioBridgeHandler {
         super.onResume()
         startPositionTicker()
         emitStateSnapshot()
+        apkUpdater.resumePendingInstallIfPermitted()
     }
 
     override fun onPause() {
@@ -537,6 +548,42 @@ class MainActivity : AppCompatActivity(), NativeAudioBridgeHandler {
                     startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
                 }
             }
+        }
+    }
+
+    override fun onBridgeCanInstallPackages(): Boolean {
+        return apkUpdater.canRequestPackageInstalls()
+    }
+
+    override fun onBridgeInstallUpdate(payloadJson: String) {
+        runOnUiThread {
+            val currentUrl = webView.url?.let { runCatching { Uri.parse(it) }.getOrNull() }
+            if (currentUrl == null || !isAllowedServerOrigin(currentUrl)) {
+                return@runOnUiThread
+            }
+            val obj = runCatching { JSONObject(payloadJson) }.getOrNull() ?: return@runOnUiThread
+            val downloadUrl = obj.optString("downloadUrl", "").trim()
+            val sha256 = obj.optString("sha256", "").trim()
+            val versionCode = obj.optInt("versionCode", 0)
+            val versionName = obj.optString("versionName", "").trim()
+            val token = obj.optString("token", "").trim()
+            apkUpdater.startUpdate(
+                downloadUrl = downloadUrl,
+                expectedSha256 = sha256,
+                targetVersionCode = versionCode,
+                targetVersionName = versionName,
+                authToken = token
+            )
+        }
+    }
+
+    override fun onBridgeCancelUpdateDownload() {
+        runOnUiThread {
+            val currentUrl = webView.url?.let { runCatching { Uri.parse(it) }.getOrNull() }
+            if (currentUrl == null || !isAllowedServerOrigin(currentUrl)) {
+                return@runOnUiThread
+            }
+            apkUpdater.cancelDownload()
         }
     }
 

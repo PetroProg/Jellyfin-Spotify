@@ -3707,6 +3707,124 @@ server.get('/api/admin/taste-ratings', { preHandler: [(server as any).authentica
   return { users };
 });
 
+// === Android APK Self-Hosted In-App Updates ===
+const ANDROID_RELEASES_DIR = path.resolve(
+  path.dirname(process.env.DB_PATH || path.join(process.cwd(), 'data', 'app.db')),
+  'android'
+);
+const ANDROID_APK_FILENAME = 'jellyfy-latest.apk';
+const ANDROID_META_FILENAME = 'latest.json';
+const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
+const SAFE_VERSION_NAME_RE = /^[0-9A-Za-z._-]{1,32}$/;
+
+interface AndroidReleaseInfo {
+  versionCode: number;
+  versionName: string;
+  sha256: string;
+  sizeBytes: number;
+  publishedAt: string | null;
+  releaseNotes: string;
+  apkPath: string;
+}
+
+function readAndroidReleaseInfo(): AndroidReleaseInfo | null {
+  try {
+    const metaPath = path.resolve(ANDROID_RELEASES_DIR, ANDROID_META_FILENAME);
+    const apkPath = path.resolve(ANDROID_RELEASES_DIR, ANDROID_APK_FILENAME);
+    if (
+      !metaPath.startsWith(ANDROID_RELEASES_DIR + path.sep) ||
+      !apkPath.startsWith(ANDROID_RELEASES_DIR + path.sep)
+    ) {
+      return null;
+    }
+    if (!fs.existsSync(metaPath) || !fs.existsSync(apkPath)) {
+      return null;
+    }
+    const apkStat = fs.statSync(apkPath);
+    if (!apkStat.isFile() || apkStat.size <= 0) {
+      return null;
+    }
+    const raw = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+    const versionCode = Number(raw?.versionCode);
+    const versionName = String(raw?.versionName || '').trim();
+    const sha256 = String(raw?.sha256 || '').trim().toLowerCase();
+    const metaSize = Number(raw?.sizeBytes);
+
+    if (
+      !Number.isInteger(versionCode) ||
+      versionCode <= 0 ||
+      !SAFE_VERSION_NAME_RE.test(versionName) ||
+      !SHA256_HEX_RE.test(sha256)
+    ) {
+      return null;
+    }
+    if (Number.isFinite(metaSize) && metaSize > 0 && metaSize !== apkStat.size) {
+      return null;
+    }
+
+    const publishedAt = typeof raw?.publishedAt === 'string' ? raw.publishedAt.slice(0, 64) : null;
+    const releaseNotes = typeof raw?.releaseNotes === 'string' ? raw.releaseNotes.trim().slice(0, 1000) : '';
+
+    return {
+      versionCode,
+      versionName,
+      sha256,
+      sizeBytes: apkStat.size,
+      publishedAt,
+      releaseNotes,
+      apkPath,
+    };
+  } catch {
+    return null;
+  }
+}
+
+server.get('/api/android/latest', { preHandler: [(server as any).authenticate] }, async (req: any, reply: any) => {
+  const limitCheck = consumeRateLimit('android_latest:' + req.user.id, 60, 60000);
+  if (limitCheck.blocked) {
+    return reply.status(429).send({ error: `Слишком много запросов. Подождите ${limitCheck.retryAfterSec || 60} сек.` });
+  }
+
+  reply.header('Cache-Control', 'no-store');
+  const info = readAndroidReleaseInfo();
+  if (!info) {
+    return { available: false };
+  }
+
+  return {
+    available: true,
+    versionCode: info.versionCode,
+    versionName: info.versionName,
+    sha256: info.sha256,
+    sizeBytes: info.sizeBytes,
+    publishedAt: info.publishedAt,
+    releaseNotes: info.releaseNotes,
+    downloadUrl: '/api/android/download',
+  };
+});
+
+server.get('/api/android/download', { preHandler: [(server as any).authenticate] }, async (req: any, reply: any) => {
+  const limitCheck = consumeRateLimit('android_download:' + req.user.id, 15, 60000);
+  if (limitCheck.blocked) {
+    return reply.status(429).send({ error: `Слишком много запросов. Подождите ${limitCheck.retryAfterSec || 60} сек.` });
+  }
+
+  const info = readAndroidReleaseInfo();
+  if (!info) {
+    return reply.status(404).send({ error: 'APK-обновление не опубликовано на сервере' });
+  }
+
+  const safeFilename = `jellyfy-v${info.versionName}.apk`;
+  reply
+    .header('Content-Type', 'application/vnd.android.package-archive')
+    .header('Content-Disposition', `attachment; filename="${safeFilename}"`)
+    .header('Content-Length', String(info.sizeBytes))
+    .header('Cache-Control', 'no-store')
+    .header('X-APK-SHA256', info.sha256);
+
+  return reply.send(fs.createReadStream(info.apkPath));
+});
+
 // SPA Fallback for React PWA routing with in-memory RAM caching
 let cachedIndexHtml: Buffer | null = null;
 let cachedIndexMtime = 0;

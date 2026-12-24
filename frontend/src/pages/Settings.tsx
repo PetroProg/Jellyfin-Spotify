@@ -62,6 +62,7 @@ import {
   isNativeBatteryUnrestricted,
   requestNativeBatteryUnrestricted,
 } from '../utils/nativeAudioBridge';
+import { useAndroidUpdateStore, formatApkSize } from '../store/androidUpdateStore';
 
 interface SettingsProps {
   onBack?: () => void;
@@ -178,7 +179,13 @@ export const Settings: React.FC<SettingsProps> = ({ onBack }) => {
   const { user, logout, updateDisplayName } = useAuthStore();
   const { lang, setLang, t } = useI18nStore();
   const { theme, setTheme } = useThemeStore();
+  const androidUpdate = useAndroidUpdateStore();
   const [displayName, setDisplayName] = useState(user?.display_name || '');
+
+  useEffect(() => {
+    useAndroidUpdateStore.getState().initListener();
+    useAndroidUpdateStore.getState().checkForUpdate({ silent: true });
+  }, []);
   const [nameSaved, setNameSaved] = useState(false);
 
   // Password Change
@@ -1100,22 +1107,28 @@ export const Settings: React.FC<SettingsProps> = ({ onBack }) => {
           </div>
         </section>
 
-        {/* 0.15 Native Android Audio Engine Info (only visible inside Jellyfy Android Kotlin app) */}
-        {isNativeAndroidAudio() && (
-          <section className="bg-cat-mantle p-6 rounded-3xl border border-cat-green/35">
+        {/* 0.15 Native Android Audio Engine Info & In-App Updater (inside Jellyfy Android Kotlin app) */}
+        {isNativeAndroidAudio() ? (
+          <section className="bg-cat-mantle p-6 rounded-3xl border border-cat-green/35 space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
               <div className="flex items-center gap-3">
                 <div className="p-2.5 rounded-xl bg-cat-green/20 text-cat-green">
                   <Radio className="w-5 h-5" />
                 </div>
                 <div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <h2 className="font-bold text-base text-cat-text">
                       {t('Native Android Audio Engine', 'Нативный аудиодвижок Android')}
                     </h2>
                     <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-cat-green/20 text-cat-green">
                       ExoPlayer • Media3
                     </span>
+                    {androidUpdate.currentVersion && (
+                      <span className="text-[10px] font-mono font-semibold px-2 py-0.5 rounded-full bg-cat-surface0 text-cat-subtext0">
+                        v{androidUpdate.currentVersion}
+                        {androidUpdate.currentVersionCode > 0 ? ` (${androidUpdate.currentVersionCode})` : ''}
+                      </span>
+                    )}
                   </div>
                   <p className="text-xs text-cat-subtext0 mt-0.5">
                     {t(
@@ -1144,8 +1157,149 @@ export const Settings: React.FC<SettingsProps> = ({ onBack }) => {
                 </button>
               </div>
             </div>
+
+            {/* In-App APK Update Row */}
+            <div className="pt-3 border-t border-cat-surface0/70 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="min-w-0">
+                <p className="text-xs font-semibold text-cat-text">
+                  {androidUpdate.hasUpdate && androidUpdate.latestRelease?.versionName
+                    ? t(
+                        `Update available: v${androidUpdate.latestRelease.versionName}`,
+                        `Доступно обновление: v${androidUpdate.latestRelease.versionName}`
+                      )
+                    : t('App Updates', 'Обновления приложения')}
+                  {androidUpdate.hasUpdate && androidUpdate.latestRelease?.sizeBytes ? (
+                    <span className="text-cat-subtext0 font-normal">
+                      {' '}• {formatApkSize(androidUpdate.latestRelease.sizeBytes)}
+                    </span>
+                  ) : null}
+                </p>
+                {androidUpdate.hasUpdate && androidUpdate.latestRelease?.releaseNotes ? (
+                  <p className="text-[11px] text-cat-subtext0 mt-0.5">
+                    {androidUpdate.latestRelease.releaseNotes}
+                  </p>
+                ) : (
+                  <p className="text-[11px] text-cat-subtext0 mt-0.5">
+                    {t(
+                      'Updates install in-place over your current app with SHA-256 verification.',
+                      'Обновления скачиваются с вашего сервера с проверкой SHA-256 и ставятся поверх без потери данных.'
+                    )}
+                  </p>
+                )}
+
+                {(androidUpdate.status === 'downloading' || androidUpdate.status === 'verifying') && (
+                  <div className="mt-2 max-w-xs">
+                    <div className="flex items-center justify-between text-[11px] text-cat-subtext0 mb-1">
+                      <span>
+                        {androidUpdate.status === 'verifying'
+                          ? t('Verifying SHA-256...', 'Проверка SHA-256...')
+                          : t('Downloading APK...', 'Загрузка APK...')}
+                      </span>
+                      <span className="font-mono font-semibold text-cat-text">{androidUpdate.progress}%</span>
+                    </div>
+                    <div className="h-1.5 w-full bg-cat-surface0 rounded-full overflow-hidden">
+                      <div
+                        className="h-full bg-cat-green transition-all duration-150"
+                        style={{ width: `${Math.max(4, Math.min(100, androidUpdate.progress))}%` }}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {androidUpdate.status === 'permission_required' && (
+                  <p className="text-[11px] text-cat-yellow mt-1">
+                    {androidUpdate.statusMessage ||
+                      t(
+                        'Allow app installs from Jellyfy in Android settings, then return here.',
+                        'Разрешите установку обновлений из Jellyfy и вернитесь назад — установка продолжится.'
+                      )}
+                  </p>
+                )}
+
+                {androidUpdate.status === 'error' && androidUpdate.error && (
+                  <p className="text-[11px] text-cat-red mt-1">{androidUpdate.error}</p>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {androidUpdate.status === 'downloading' || androidUpdate.status === 'verifying' ? (
+                  <button
+                    type="button"
+                    onClick={() => androidUpdate.cancelUpdate()}
+                    className="px-4 py-2 rounded-xl text-xs font-bold bg-cat-surface0 hover:bg-cat-surface1 text-cat-text transition-all cursor-pointer"
+                  >
+                    {t('Cancel', 'Отмена')}
+                  </button>
+                ) : androidUpdate.hasUpdate ? (
+                  <button
+                    type="button"
+                    onClick={() => androidUpdate.startUpdate()}
+                    className="px-4 py-2 rounded-xl text-xs font-bold bg-cat-green text-cat-base hover:opacity-90 transition-all flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    {t('Update now', 'Обновить сейчас')}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={androidUpdate.checking}
+                    onClick={() => androidUpdate.checkForUpdate({ silent: false })}
+                    className="px-4 py-2 rounded-xl text-xs font-bold bg-cat-surface0 hover:bg-cat-surface1 text-cat-text border border-cat-surface1/60 transition-all flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${androidUpdate.checking ? 'animate-spin' : ''}`} />
+                    {androidUpdate.checking
+                      ? t('Checking...', 'Проверка...')
+                      : t('Check for updates', 'Проверить обновления')}
+                  </button>
+                )}
+              </div>
+            </div>
           </section>
-        )}
+        ) : androidUpdate.latestRelease?.available ? (
+          <section className="bg-cat-mantle p-6 rounded-3xl border border-cat-green/30">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="flex items-center gap-3">
+                <div className="p-2.5 rounded-xl bg-cat-green/20 text-cat-green">
+                  <Download className="w-5 h-5" />
+                </div>
+                <div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h2 className="font-bold text-base text-cat-text">
+                      {t('Jellyfy Android App', 'Android-приложение Jellyfy')}
+                    </h2>
+                    <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded-full bg-cat-green/20 text-cat-green">
+                      v{androidUpdate.latestRelease.versionName}
+                    </span>
+                    {androidUpdate.latestRelease.sizeBytes ? (
+                      <span className="text-[11px] text-cat-subtext0">
+                        {formatApkSize(androidUpdate.latestRelease.sizeBytes)}
+                      </span>
+                    ) : null}
+                  </div>
+                  <p className="text-xs text-cat-subtext0 mt-0.5">
+                    {t(
+                      'Native ExoPlayer wrapper with background pause lock and automatic in-app updates.',
+                      'Нативное приложение на ExoPlayer с неубиваемой фоновой паузой и автообновлением в 1 нажатие.'
+                    )}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={androidUpdate.status === 'downloading'}
+                onClick={() => androidUpdate.downloadApkInBrowser()}
+                className="px-4 py-2 rounded-xl text-xs font-bold bg-cat-green text-cat-base hover:opacity-90 transition-all flex items-center gap-1.5 self-start sm:self-auto disabled:opacity-50 cursor-pointer"
+              >
+                {androidUpdate.status === 'downloading' ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Download className="w-3.5 h-3.5" />
+                )}
+                {t('Download APK', 'Скачать APK')}
+              </button>
+            </div>
+          </section>
+        ) : null}
 
         {/* 0.2 Language Selector Block */}
         <section className="bg-cat-mantle p-6 rounded-3xl border border-cat-surface0/60">

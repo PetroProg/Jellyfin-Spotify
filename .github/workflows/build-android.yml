@@ -31,10 +31,23 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      - name: Decode Release Keystore (if configured)
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "${ANDROID_KEYSTORE_BASE64:-}" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/jellyfy-release.jks"
+            chmod 600 "$RUNNER_TEMP/jellyfy-release.jks"
+            echo "JELLYFY_KEYSTORE_PATH=$RUNNER_TEMP/jellyfy-release.jks" >> "$GITHUB_ENV"
+          fi
+
       - name: Build Debug & Release APKs
         working-directory: android
         env:
           JELLYFY_SERVER_URL: ${{ github.event.inputs.server_url || '' }}
+          JELLYFY_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          JELLYFY_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          JELLYFY_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: ./gradlew assembleDebug assembleRelease --no-daemon
 
       - name: Upload Debug APK

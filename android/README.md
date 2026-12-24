@@ -6,11 +6,19 @@
 - **Аудиодвижок (`JellyfyPlaybackService`)**: нативный Android `MediaSessionService` (`FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK`) поверх `ExoPlayer` (`androidx.media3`).
   - Удерживает процесс и шторку плеера активными даже на длительной паузе — до явного закрытия приложения пользователем (смахивание из Recents или кнопка «Закрыть» в уведомлении).
   - Нативный `AudioFocus` (звонки, мессенджеры, видео), Bluetooth-гарнитура, экран блокировки, `SimpleCache` (512 МБ LRU на диске) и 5-полосный эквалайзер (`DynamicsProcessing`) с headroom и true-peak лимитером.
+- **Автообновления в приложении (In-App Updater)**: при запуске и в Настройках проверяет `GET /api/android/latest` на вашем сервере, скачивает подписанный APK с проверкой `SHA-256` и обновляет приложение поверх без потери данных.
 
-## Сборка APK
+## Сборка и публикация обновлений APK
 
-### 1. Через GitHub Actions (самый простой способ)
-Откройте вкладку **Actions → Build Jellyfy Android APK → Run workflow** (при желании укажите HTTPS-адрес сервера в параметре `server_url`, либо введите его при первом запуске приложения) и скачайте артефакт `app-release.apk` / `app-debug.apk`.
+### 1. Сборка и автопубликация на сервер одной командой (рекомендуется)
+Увеличьте `versionCode` и `versionName` в `android/app/build.gradle.kts`, затем выполните:
+```bash
+./scripts/build-publish-android.sh --notes "Описание изменений"
+```
+Скрипт соберёт `app-release.apk` в Docker (`ghcr.io/cirruslabs/android-sdk:35`), подпишет его постоянным release-ключом из `~/.config/jellyfy-android-signing/`, проверит подпись через `apksigner` и атомарно опубликует `data/android/jellyfy-latest.apk` + `data/android/latest.json`. Телефон автоматически увидит обновление при следующем открытии приложения.
+
+### 2. Через GitHub Actions
+Откройте вкладку **Actions → Build Jellyfy Android APK → Run workflow** (для релизной подписи в CI задайте секреты `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`) и скачайте артефакт `app-release.apk` / `app-debug.apk`.
 
 ### 2. Локально через Docker (без установки Android Studio)
 ```bash

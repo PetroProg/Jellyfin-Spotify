@@ -12,6 +12,38 @@ val localProps = Properties().apply {
     }
 }
 
+val keystoreProps = Properties().apply {
+    val f = rootProject.file("keystore.properties")
+    if (f.exists()) {
+        f.inputStream().use { load(it) }
+    }
+}
+
+val releaseStoreFile = (
+    System.getenv("JELLYFY_KEYSTORE_PATH")
+        ?: keystoreProps.getProperty("storeFile")
+        ?: ""
+).trim()
+val releaseStorePassword = (
+    System.getenv("JELLYFY_KEYSTORE_PASSWORD")
+        ?: keystoreProps.getProperty("storePassword")
+        ?: ""
+).trim()
+val releaseKeyAlias = (
+    System.getenv("JELLYFY_KEY_ALIAS")
+        ?: keystoreProps.getProperty("keyAlias")
+        ?: ""
+).trim()
+val releaseKeyPassword = (
+    System.getenv("JELLYFY_KEY_PASSWORD")
+        ?: keystoreProps.getProperty("keyPassword")
+        ?: releaseStorePassword
+).trim()
+val hasReleaseSigning = releaseStoreFile.isNotEmpty() &&
+    file(releaseStoreFile).exists() &&
+    releaseStorePassword.isNotEmpty() &&
+    releaseKeyAlias.isNotEmpty()
+
 val defaultServerUrl = (
     System.getenv("JELLYFY_SERVER_URL")
         ?: localProps.getProperty("jellyfy.serverUrl")
@@ -27,14 +59,28 @@ android {
         applicationId = "com.jellyfy.android"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "1.0.1"
+        versionCode = 3
+        versionName = "1.0.2"
 
         buildConfigField(
             "String",
             "DEFAULT_SERVER_URL",
             "\"${defaultServerUrl.replace("\\", "\\\\").replace("\"", "\\\"")}\""
         )
+    }
+
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = file(releaseStoreFile)
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+                enableV1Signing = true
+                enableV2Signing = true
+                enableV3Signing = true
+            }
+        }
     }
 
     buildTypes {
@@ -45,8 +91,11 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            // Fallback to debug keystore if no release keystore env is provided
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = if (hasReleaseSigning) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
         }
         debug {
             isMinifyEnabled = false

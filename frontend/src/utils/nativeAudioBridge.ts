@@ -50,15 +50,35 @@ export interface NativeErrorEvent {
   httpStatus?: number;
 }
 
+export type NativeUpdateStatus =
+  | 'idle'
+  | 'downloading'
+  | 'verifying'
+  | 'permission_required'
+  | 'installing'
+  | 'error';
+
+export interface NativeUpdateStateEvent {
+  type: 'updateState';
+  status: NativeUpdateStatus;
+  progress?: number;
+  downloadedBytes?: number;
+  totalBytes?: number;
+  versionName?: string;
+  message?: string;
+}
+
 export type NativeAudioEvent =
   | NativeStateEvent
   | NativeTrackChangedEvent
   | NativeQueueEndedEvent
-  | NativeErrorEvent;
+  | NativeErrorEvent
+  | NativeUpdateStateEvent;
 
 interface JellyfyNativeAudioInterface {
   isAvailable(): boolean;
   getAppVersion?(): string;
+  getAppVersionCode?(): number;
   setQueue(payloadJson: string): void;
   updateQueue(payloadJson: string): void;
   play(): void;
@@ -74,6 +94,9 @@ interface JellyfyNativeAudioInterface {
   openServerSettings?(): void;
   isIgnoringBatteryOptimizations?(): boolean;
   requestIgnoreBatteryOptimizations?(): void;
+  canInstallPackages?(): boolean;
+  installUpdate?(payloadJson: string): void;
+  cancelUpdateDownload?(): void;
 }
 
 declare global {
@@ -298,19 +321,96 @@ export function requestNativeBatteryUnrestricted(): void {
   }
 }
 
+export function getNativeAppVersion(): string | null {
+  if (!isNativeAndroidAudio()) return null;
+  try {
+    const v = window.JellyfyNativeAudio?.getAppVersion?.();
+    return v ? String(v).trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+export function getNativeAppVersionCode(): number {
+  if (!isNativeAndroidAudio()) return 0;
+  try {
+    const code = Number(window.JellyfyNativeAudio?.getAppVersionCode?.());
+    return Number.isInteger(code) && code > 0 ? code : 0;
+  } catch {
+    return 0;
+  }
+}
+
+export function supportsNativeInAppUpdates(): boolean {
+  if (!isNativeAndroidAudio()) return false;
+  try {
+    return typeof window.JellyfyNativeAudio?.installUpdate === 'function';
+  } catch {
+    return false;
+  }
+}
+
+export function nativeInstallUpdate(params: {
+  downloadUrl: string;
+  sha256: string;
+  versionCode: number;
+  versionName: string;
+}): boolean {
+  if (!supportsNativeInAppUpdates()) return false;
+  const payload = {
+    downloadUrl: toAbsoluteUrl(params.downloadUrl),
+    sha256: params.sha256,
+    versionCode: params.versionCode,
+    versionName: params.versionName,
+    token: getToken() || '',
+  };
+  try {
+    window.JellyfyNativeAudio!.installUpdate!(JSON.stringify(payload));
+    return true;
+  } catch (err) {
+    console.warn('[NativeAudio] installUpdate failed:', err);
+    return false;
+  }
+}
+
+export function nativeCancelUpdateDownload(): void {
+  if (!isNativeAndroidAudio()) return;
+  try {
+    window.JellyfyNativeAudio?.cancelUpdateDownload?.();
+  } catch (err) {
+    console.warn('[NativeAudio] cancelUpdateDownload failed:', err);
+  }
+}
+
+const nativeEventListeners = new Set<(event: NativeAudioEvent) => void>();
+let nativeDispatcherAttached = false;
+
 export function registerNativeAudioListener(
   handler: (event: NativeAudioEvent) => void
-): void {
-  if (typeof window === 'undefined') return;
-  window.__jellyfyNativeEvent = (raw: NativeAudioEvent | string) => {
-    try {
-      const parsed: NativeAudioEvent =
-        typeof raw === 'string' ? JSON.parse(raw) : raw;
-      if (parsed && typeof parsed.type === 'string') {
-        handler(parsed);
+): () => void {
+  if (typeof window === 'undefined') return () => {};
+  nativeEventListeners.add(handler);
+  if (!nativeDispatcherAttached) {
+    nativeDispatcherAttached = true;
+    window.__jellyfyNativeEvent = (raw: NativeAudioEvent | string) => {
+      try {
+        const parsed: NativeAudioEvent =
+          typeof raw === 'string' ? JSON.parse(raw) : raw;
+        if (parsed && typeof parsed.type === 'string') {
+          nativeEventListeners.forEach((listener) => {
+            try {
+              listener(parsed);
+            } catch (err) {
+              console.warn('[NativeAudio] Listener threw error:', err);
+            }
+          });
+        }
+      } catch (err) {
+        console.warn('[NativeAudio] Failed to parse event:', err);
       }
-    } catch (err) {
-      console.warn('[NativeAudio] Failed to parse event:', err);
-    }
+    };
+  }
+  return () => {
+    nativeEventListeners.delete(handler);
   };
 }
