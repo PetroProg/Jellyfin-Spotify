@@ -10,6 +10,9 @@ SDK_IMAGE="ghcr.io/cirruslabs/android-sdk:35"
 
 RELEASE_NOTES=""
 SERVER_URL="${JELLYFY_SERVER_URL:-}"
+if [[ -z "$SERVER_URL" && -f "$SIGNING_DIR/server.env" ]]; then
+  SERVER_URL="$(grep -E '^JELLYFY_SERVER_URL=' "$SIGNING_DIR/server.env" | head -n 1 | cut -d'=' -f2- | tr -d '\r')"
+fi
 
 while [[ $# -gt 0 ]]; do
   case "$1" in

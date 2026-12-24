@@ -11,6 +11,44 @@
         android:layout_height="match_parent"
         android:background="@color/jellyfy_bg" />
 
+    <!-- Connecting / Loading Overlay -->
+    <LinearLayout
+        android:id="@+id/loadingOverlay"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="@color/jellyfy_bg"
+        android:gravity="center"
+        android:orientation="vertical"
+        android:padding="28dp"
+        android:visibility="gone">
+
+        <ProgressBar
+            android:layout_width="40dp"
+            android:layout_height="40dp"
+            android:indeterminate="true"
+            android:indeterminateTint="@color/jellyfy_accent" />
+
+        <TextView
+            android:id="@+id/loadingSubtitle"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:gravity="center"
+            android:text="@string/loading_server"
+            android:textColor="@color/jellyfy_text_muted"
+            android:textSize="13sp" />
+
+        <Button
+            android:id="@+id/loadingChangeServerButton"
+            style="@style/Widget.Material3.Button.OutlinedButton"
+            android:layout_width="wrap_content"
+            android:layout_height="42dp"
+            android:layout_marginTop="20dp"
+            android:text="@string/action_change_server"
+            android:textColor="@color/jellyfy_text"
+            android:textSize="12sp" />
+    </LinearLayout>
+
     <!-- Server URL Setup Overlay -->
     <LinearLayout
         android:id="@+id/setupOverlay"

@@ -10,4 +10,5 @@
     <string name="error_subtitle">Проверьте подключение к сети или Tailscale VPN и попробуйте снова.</string>
     <string name="action_retry">Повторить</string>
     <string name="action_change_server">Сменить сервер</string>
+    <string name="loading_server">Подключение к серверу...</string>
 </resources>

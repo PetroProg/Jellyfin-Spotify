@@ -5,17 +5,24 @@ import android.annotation.SuppressLint
 import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.graphics.Color
 import android.net.Uri
+import android.net.http.SslError
 import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
 import android.provider.Settings
 import android.view.View
+import android.view.inputmethod.InputMethodManager
+import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
+import android.webkit.RenderProcessGoneDetail
+import android.webkit.SslErrorHandler
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -58,6 +65,8 @@ class MainActivity : AppCompatActivity(), NativeAudioBridgeHandler {
 
     private lateinit var rootContainer: View
     private lateinit var webView: WebView
+    private lateinit var loadingOverlay: LinearLayout
+    private lateinit var loadingSubtitle: TextView
     private lateinit var setupOverlay: LinearLayout
     private lateinit var errorOverlay: LinearLayout
     private lateinit var serverUrlInput: EditText
@@ -69,8 +78,12 @@ class MainActivity : AppCompatActivity(), NativeAudioBridgeHandler {
     private val pendingControllerActions = ArrayDeque<(MediaController) -> Unit>()
 
     private var positionTickerJob: Job? = null
+    private var loadWatchdogJob: Job? = null
+    private var rootMountCheckJob: Job? = null
     private var configuredServerUrl: String = ""
     private var isPageReady: Boolean = false
+    private var mainFrameLoadFailed: Boolean = false
+    private var lastJsError: String? = null
     private lateinit var apkUpdater: ApkUpdater
 
     private val notificationPermissionLauncher = registerForActivityResult(
@@ -88,6 +101,8 @@ class MainActivity : AppCompatActivity(), NativeAudioBridgeHandler {
 
         rootContainer = findViewById(R.id.rootContainer)
         webView = findViewById(R.id.webView)
+        loadingOverlay = findViewById(R.id.loadingOverlay)
+        loadingSubtitle = findViewById(R.id.loadingSubtitle)
         setupOverlay = findViewById(R.id.setupOverlay)
         errorOverlay = findViewById(R.id.errorOverlay)
         serverUrlInput = findViewById(R.id.serverUrlInput)
@@ -106,13 +121,20 @@ class MainActivity : AppCompatActivity(), NativeAudioBridgeHandler {
         findViewById<Button>(R.id.retryButton).setOnClickListener {
             errorOverlay.visibility = View.GONE
             if (configuredServerUrl.isNotEmpty()) {
-                webView.loadUrl(configuredServerUrl)
+                loadConfiguredServer()
             } else {
                 showServerSetup()
             }
         }
         findViewById<Button>(R.id.changeServerButton).setOnClickListener {
             errorOverlay.visibility = View.GONE
+            loadingOverlay.visibility = View.GONE
+            showServerSetup()
+        }
+        findViewById<Button>(R.id.loadingChangeServerButton).setOnClickListener {
+            loadWatchdogJob?.cancel()
+            rootMountCheckJob?.cancel()
+            loadingOverlay.visibility = View.GONE
             showServerSetup()
         }
 
@@ -153,6 +175,8 @@ class MainActivity : AppCompatActivity(), NativeAudioBridgeHandler {
 
     override fun onDestroy() {
         positionTickerJob?.cancel()
+        loadWatchdogJob?.cancel()
+        rootMountCheckJob?.cancel()
         controllerFuture?.let { MediaController.releaseFuture(it) }
         controllerFuture = null
         mediaController = null
@@ -195,7 +219,17 @@ class MainActivity : AppCompatActivity(), NativeAudioBridgeHandler {
         CookieManager.getInstance().setAcceptThirdPartyCookies(webView, false)
 
         webView.addJavascriptInterface(JellyfyJsBridge(this), "JellyfyNativeAudio")
-        webView.webChromeClient = WebChromeClient()
+        webView.webChromeClient = object : WebChromeClient() {
+            override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
+                if (consoleMessage?.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
+                    val msg = consoleMessage.message().orEmpty().trim()
+                    if (msg.isNotEmpty()) {
+                        lastJsError = msg.take(240)
+                    }
+                }
+                return super.onConsoleMessage(consoleMessage)
+            }
+        }
         webView.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(
                 view: WebView?,
@@ -212,11 +246,26 @@ class MainActivity : AppCompatActivity(), NativeAudioBridgeHandler {
                 return true
             }
 
+            override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                super.onPageStarted(view, url, favicon)
+                if (url != null && !url.startsWith("chrome-error://")) {
+                    mainFrameLoadFailed = false
+                    lastJsError = null
+                    errorOverlay.visibility = View.GONE
+                }
+            }
+
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
+                loadWatchdogJob?.cancel()
+                if (mainFrameLoadFailed || url == null || url.startsWith("chrome-error://") || url == "about:blank") {
+                    loadingOverlay.visibility = View.GONE
+                    return
+                }
                 isPageReady = true
                 errorOverlay.visibility = View.GONE
                 emitStateSnapshot()
+                verifyAppMounted()
             }
 
             override fun onReceivedError(
@@ -226,15 +275,95 @@ class MainActivity : AppCompatActivity(), NativeAudioBridgeHandler {
             ) {
                 super.onReceivedError(view, request, error)
                 if (request?.isForMainFrame == true) {
-                    isPageReady = false
                     val desc = error?.description?.toString().orEmpty()
-                    errorSubtitle.text = if (desc.isNotBlank()) {
-                        "${getString(R.string.error_subtitle)}\n($desc)"
-                    } else {
-                        getString(R.string.error_subtitle)
+                    val code = error?.errorCode
+                    val detail = buildString {
+                        if (desc.isNotBlank()) append(desc)
+                        if (code != null) {
+                            if (isNotEmpty()) append(" ")
+                            append("(code $code)")
+                        }
                     }
-                    errorOverlay.visibility = View.VISIBLE
+                    showLoadError(detail)
                 }
+            }
+
+            override fun onReceivedHttpError(
+                view: WebView?,
+                request: WebResourceRequest?,
+                errorResponse: WebResourceResponse?
+            ) {
+                super.onReceivedHttpError(view, request, errorResponse)
+                val status = errorResponse?.statusCode ?: return
+                if (request?.isForMainFrame == true && status >= 400) {
+                    val reason = errorResponse.reasonPhrase.orEmpty()
+                    showLoadError("HTTP $status $reason".trim())
+                }
+            }
+
+            override fun onReceivedSslError(
+                view: WebView?,
+                handler: SslErrorHandler?,
+                error: SslError?
+            ) {
+                handler?.cancel()
+                val code = error?.primaryError
+                showLoadError("Ошибка SSL-сертификата (code $code)")
+            }
+
+            override fun onRenderProcessGone(
+                view: WebView?,
+                detail: RenderProcessGoneDetail?
+            ): Boolean {
+                showLoadError("WebView остановлен системой")
+                return true
+            }
+        }
+    }
+
+    private fun showLoadError(detail: String) {
+        mainFrameLoadFailed = true
+        isPageReady = false
+        loadWatchdogJob?.cancel()
+        rootMountCheckJob?.cancel()
+        loadingOverlay.visibility = View.GONE
+        errorSubtitle.text = buildString {
+            append(getString(R.string.error_subtitle))
+            if (configuredServerUrl.isNotEmpty()) {
+                append("\n")
+                append(configuredServerUrl)
+            }
+            if (detail.isNotBlank()) {
+                append("\n(")
+                append(detail)
+                append(")")
+            }
+        }
+        errorOverlay.visibility = View.VISIBLE
+    }
+
+    private fun verifyAppMounted() {
+        rootMountCheckJob?.cancel()
+        rootMountCheckJob = lifecycleScope.launch {
+            // Poll briefly until React renders into #root (up to 6s)
+            repeat(20) { attempt ->
+                if (mainFrameLoadFailed || isDestroyed) return@launch
+                var mounted = false
+                webView.evaluateJavascript(
+                    "(function(){var r=document.getElementById('root');return r && r.childElementCount > 0 ? '1' : '0';})();"
+                ) { result ->
+                    if (result == "\"1\"" || result == "1") {
+                        mounted = true
+                        loadingOverlay.visibility = View.GONE
+                    }
+                }
+                delay(if (attempt == 0) 150L else 300L)
+                if (mounted) return@launch
+            }
+            // If #root is still empty after 6 seconds, surface diagnostic info instead of a black screen
+            if (!mainFrameLoadFailed && !isDestroyed && loadingOverlay.visibility == View.VISIBLE) {
+                val jsInfo = lastJsError?.let { "JS: $it" } ?: "Страница не отрендерилась (пустой #root)"
+                showLoadError(jsInfo)
             }
         }
     }
@@ -603,6 +732,10 @@ class MainActivity : AppCompatActivity(), NativeAudioBridgeHandler {
     }
 
     private fun showServerSetup() {
+        loadWatchdogJob?.cancel()
+        rootMountCheckJob?.cancel()
+        loadingOverlay.visibility = View.GONE
+        errorOverlay.visibility = View.GONE
         serverUrlInput.setText(configuredServerUrl)
         setupErrorText.visibility = View.GONE
         setupOverlay.visibility = View.VISIBLE
@@ -616,6 +749,10 @@ class MainActivity : AppCompatActivity(), NativeAudioBridgeHandler {
             return
         }
         setupErrorText.visibility = View.GONE
+        runCatching {
+            val imm = getSystemService(InputMethodManager::class.java)
+            imm?.hideSoftInputFromWindow(serverUrlInput.windowToken, 0)
+        }
         configuredServerUrl = raw
         getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
             .edit()
@@ -626,8 +763,22 @@ class MainActivity : AppCompatActivity(), NativeAudioBridgeHandler {
     }
 
     private fun loadConfiguredServer() {
-        errorOverlay.visibility = View.GONE
+        mainFrameLoadFailed = false
+        lastJsError = null
         isPageReady = false
+        errorOverlay.visibility = View.GONE
+        loadingSubtitle.text = "${getString(R.string.loading_server)}\n$configuredServerUrl"
+        loadingOverlay.visibility = View.VISIBLE
+
+        loadWatchdogJob?.cancel()
+        rootMountCheckJob?.cancel()
+        loadWatchdogJob = lifecycleScope.launch {
+            delay(20_000L)
+            if (!isPageReady && !mainFrameLoadFailed && !isDestroyed) {
+                showLoadError("Таймаут подключения (20 сек)")
+            }
+        }
+
         webView.loadUrl(configuredServerUrl)
     }
 
