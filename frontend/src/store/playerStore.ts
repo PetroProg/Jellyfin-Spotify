@@ -189,6 +189,22 @@ const STORAGE_KEY_SHUFFLE = 'jellyfy_shuffle';
 const STORAGE_KEY_LIKED_IDS = 'jellyfy_cached_liked_ids';
 const STORAGE_KEY_CROSSFADE = 'jellyfy_crossfade';
 const STORAGE_KEY_PLAYER_SESSION = 'jellyfy_player_session';
+const STORAGE_KEY_PLAYER_POSITION = 'jellyfy_player_position';
+
+// O(1) cached Set lookup for likedTrackIds without duplicating store state
+const likedIdsSetCache = new WeakMap<number[], Set<number>>();
+export function getLikedTrackIdSet(likedTrackIds: number[]): Set<number> {
+  let cached = likedIdsSetCache.get(likedTrackIds);
+  if (!cached) {
+    cached = new Set(likedTrackIds);
+    likedIdsSetCache.set(likedTrackIds, cached);
+  }
+  return cached;
+}
+
+export function hasLikedTrackId(likedTrackIds: number[], trackId: number): boolean {
+  return getLikedTrackIdSet(likedTrackIds).has(trackId);
+}
 
 interface SavedPlayerSession {
   currentTrack: Track | null;
@@ -212,6 +228,24 @@ const loadSavedPlayerSession = (): SavedPlayerSession | null => {
     if (parsed.savedAt && Date.now() - parsed.savedAt > 7 * 24 * 60 * 60 * 1000) {
       return null;
     }
+    // Merge fresher lightweight playback position if saved more recently for the same track
+    try {
+      const posRaw = localStorage.getItem(STORAGE_KEY_PLAYER_POSITION);
+      if (posRaw) {
+        const pos = JSON.parse(posRaw);
+        if (
+          pos &&
+          pos.trackId === parsed.currentTrack.id &&
+          typeof pos.currentTime === 'number' &&
+          (!parsed.savedAt || !pos.savedAt || pos.savedAt >= parsed.savedAt)
+        ) {
+          parsed.currentTime = pos.currentTime;
+          if (typeof pos.duration === 'number' && pos.duration > 0) {
+            parsed.duration = pos.duration;
+          }
+        }
+      }
+    } catch (_) {}
     return parsed as SavedPlayerSession;
   } catch (_) {
     return null;
@@ -219,10 +253,17 @@ const loadSavedPlayerSession = (): SavedPlayerSession | null => {
 };
 
 let lastSessionSaveTs = 0;
+let lastSavedTrackId: number | null = null;
+let lastSavedQueueRef: Track[] | null = null;
+let lastSavedOrigQueueRef: Track[] | null = null;
+let lastSavedIndex = -1;
+let lastSavedRepeat: RepeatMode | null = null;
+let lastSavedPlaylistId: number | null = null;
+let lastSavedRecSeedId: number | null = null;
+
 const savePlayerSessionState = (state: Partial<PlayerState>, force: boolean = false) => {
   if (typeof localStorage === 'undefined') return;
   const now = Date.now();
-  // In background, serialize the (up to 2×300 tracks) session snapshot less often to save CPU/battery
   const minIntervalMs = (typeof document !== 'undefined' && document.hidden) ? 15000 : 3000;
   if (!force && now - lastSessionSaveTs < minIntervalMs) return;
   lastSessionSaveTs = now;
@@ -230,28 +271,73 @@ const savePlayerSessionState = (state: Partial<PlayerState>, force: boolean = fa
   try {
     if (!state.currentTrack) {
       localStorage.removeItem(STORAGE_KEY_PLAYER_SESSION);
+      localStorage.removeItem(STORAGE_KEY_PLAYER_POSITION);
+      lastSavedTrackId = null;
+      lastSavedQueueRef = null;
+      lastSavedOrigQueueRef = null;
       return;
     }
+
+    const trackId = state.currentTrack.id;
+    const playlistId = state.currentPlaylistId ?? null;
+    const recSeedId = state.recSeedPlaylistId ?? playlistId;
+    const currentIndex = typeof state.currentIndex === 'number' ? state.currentIndex : 0;
+    const repeat = state.repeat || 'off';
+    const queueRef = Array.isArray(state.queue) ? state.queue : null;
+    const origQueueRef = Array.isArray(state.originalQueue) ? state.originalQueue : null;
+
+    const structureChanged =
+      force ||
+      trackId !== lastSavedTrackId ||
+      queueRef !== lastSavedQueueRef ||
+      origQueueRef !== lastSavedOrigQueueRef ||
+      currentIndex !== lastSavedIndex ||
+      repeat !== lastSavedRepeat ||
+      playlistId !== lastSavedPlaylistId ||
+      recSeedId !== lastSavedRecSeedId;
+
+    if (!structureChanged) {
+      // Fast path during playback ticks: write only ~70 bytes instead of serializing up to 600 tracks
+      localStorage.setItem(
+        STORAGE_KEY_PLAYER_POSITION,
+        JSON.stringify({
+          trackId,
+          currentTime: Number(state.currentTime) || 0,
+          duration: Number(state.duration) || 0,
+          savedAt: now,
+        })
+      );
+      return;
+    }
+
     const stripTransient = (t: Track): Track => {
       if (!t || (!t.streamUrl && !t.isPreview)) return t;
       const { streamUrl: _su, isPreview: _ip, ...clean } = t;
       return clean;
     };
-    const q = Array.isArray(state.queue) ? state.queue.slice(0, 300).map(stripTransient) : [];
-    const oq = Array.isArray(state.originalQueue) ? state.originalQueue.slice(0, 300).map(stripTransient) : [];
+    const q = queueRef ? queueRef.slice(0, 300).map(stripTransient) : [];
+    const oq = origQueueRef ? origQueueRef.slice(0, 300).map(stripTransient) : [];
     const payload: SavedPlayerSession = {
       currentTrack: stripTransient(state.currentTrack),
-      currentPlaylistId: state.currentPlaylistId ?? null,
-      recSeedPlaylistId: state.recSeedPlaylistId ?? state.currentPlaylistId ?? null,
+      currentPlaylistId: playlistId,
+      recSeedPlaylistId: recSeedId,
       currentTime: Number(state.currentTime) || 0,
       duration: Number(state.duration) || 0,
       queue: q,
       originalQueue: oq,
-      currentIndex: typeof state.currentIndex === 'number' ? state.currentIndex : 0,
-      repeat: state.repeat || 'off',
+      currentIndex,
+      repeat,
       savedAt: now,
     };
     localStorage.setItem(STORAGE_KEY_PLAYER_SESSION, JSON.stringify(payload));
+    localStorage.removeItem(STORAGE_KEY_PLAYER_POSITION);
+    lastSavedTrackId = trackId;
+    lastSavedQueueRef = queueRef;
+    lastSavedOrigQueueRef = origQueueRef;
+    lastSavedIndex = currentIndex;
+    lastSavedRepeat = repeat;
+    lastSavedPlaylistId = playlistId;
+    lastSavedRecSeedId = recSeedId;
   } catch (_) {}
 };
 

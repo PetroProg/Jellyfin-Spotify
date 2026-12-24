@@ -1,10 +1,10 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import { 
   Play, Pause, SkipBack, SkipForward, Shuffle, Repeat, Repeat1, 
   Volume2, VolumeX, Heart, Music2, Sparkles, ListMusic,
   Ban, Radio, Loader2
 } from 'lucide-react';
-import { usePlayerStore } from '../store/playerStore';
+import { usePlayerStore, hasLikedTrackId } from '../store/playerStore';
 import { useSyncStore } from '../store/syncStore';
 import { AddToPlaylistModal } from './AddToPlaylistModal';
 import { ArtistLinks } from './ArtistLinks';
@@ -17,47 +17,117 @@ interface DesktopPlayerProps {
   onToggleQueue?: () => void;
 }
 
-export const DesktopPlayer: React.FC<DesktopPlayerProps> = ({ onToggleQueue }) => {
-  const { lang, t } = useI18nStore();
-  const isGlass = useThemeStore((s) => s.theme === 'liquid-glass');
-  const {
-    currentTrack,
-    isPlaying,
-    isBuffering,
-    bufferedEnd,
-    activeStreamQuality,
-    currentTime,
-    duration,
-    togglePlay,
-    nextTrack,
-    prevTrack,
-    seek,
-    volume,
-    setVolume,
-    shuffle,
-    toggleShuffle,
-    smartShuffle,
-    toggleSmartShuffle,
-    repeat,
-    toggleRepeat,
-    likedTrackIds,
-    loadLikes,
-    blacklistTrack,
-    isQueueOpen,
-    setQueueOpen,
-  } = usePlayerStore();
+const formatPlayerTime = (seconds: number) => {
+  if (!seconds || isNaN(seconds) || !isFinite(seconds)) return '0:00';
+  const mins = Math.floor(seconds / 60);
+  const secs = Math.floor(seconds % 60);
+  return `${mins}:${secs < 10 ? '0' : ''}${secs}`;
+};
 
-  const { isLocalActive, activeDeviceName, setDevicePickerOpen } = useSyncStore();
+const DesktopPlayerTimeline: React.FC<{
+  isGlass: boolean;
+  trackDurationMs?: number;
+  qualityLabel: string | null;
+}> = React.memo(({ isGlass, trackDurationMs, qualityLabel }) => {
+  const currentTime = usePlayerStore((s) => s.currentTime);
+  const duration = usePlayerStore((s) => s.duration);
+  const bufferedEnd = usePlayerStore((s) => s.bufferedEnd);
+  const seek = usePlayerStore((s) => s.seek);
+
+  const trackDurSec = trackDurationMs && trackDurationMs > 0 ? trackDurationMs / 1000 : 0;
+  const effectiveDuration = Math.max(
+    duration > 0 && isFinite(duration) ? duration : 0,
+    trackDurSec,
+    currentTime
+  );
+  const bufferedPercent = effectiveDuration > 0
+    ? Math.min(100, Math.max(0, (bufferedEnd / effectiveDuration) * 100))
+    : 0;
+  const playedPercent = effectiveDuration > 0
+    ? Math.min(100, Math.max(0, (Math.min(currentTime, effectiveDuration) / effectiveDuration) * 100))
+    : 0;
+
+  return (
+    <div className="flex items-center gap-2 w-full text-xs font-mono text-cat-subtext0">
+      <span>{formatPlayerTime(currentTime)}</span>
+      <div className="relative flex-1 flex items-center">
+        <div
+          className={`absolute inset-x-0 h-1 rounded-full overflow-hidden pointer-events-none ${
+            isGlass ? 'bg-white/20' : 'bg-cat-surface1'
+          }`}
+        >
+          <div
+            className={`h-full transition-[width] duration-300 ${
+              isGlass ? 'bg-white/30' : 'bg-cat-overlay0/50'
+            }`}
+            style={{ width: `${bufferedPercent}%` }}
+          />
+          {isGlass && (
+            <div
+              className="absolute inset-y-0 left-0 bg-white/95 rounded-full"
+              style={{ width: `${playedPercent}%` }}
+            />
+          )}
+        </div>
+        <input
+          type="range"
+          min={0}
+          max={effectiveDuration || 100}
+          value={Math.min(currentTime, effectiveDuration || currentTime)}
+          onChange={(e) => seek(Number(e.target.value))}
+          className="relative z-10 w-full h-1 bg-transparent rounded-lg appearance-none cursor-pointer accent-cat-mauve"
+        />
+      </div>
+      <span>{formatPlayerTime(effectiveDuration)}</span>
+      {qualityLabel && (
+        <span
+          className={`hidden lg:inline-block px-2 py-0.5 text-[10px] font-sans font-semibold shrink-0 ${
+            isGlass
+              ? 'rounded-full bg-white/10 text-white/80 border border-white/15'
+              : 'rounded-md bg-cat-surface0 text-cat-subtext0 border border-cat-surface1/40'
+          }`}
+        >
+          {qualityLabel}
+        </span>
+      )}
+    </div>
+  );
+});
+
+export const DesktopPlayer: React.FC<DesktopPlayerProps> = React.memo(({ onToggleQueue }) => {
+  const lang = useI18nStore((s) => s.lang);
+  const t = useI18nStore((s) => s.t);
+  const isGlass = useThemeStore((s) => s.theme === 'liquid-glass');
+
+  const currentTrack = usePlayerStore((s) => s.currentTrack);
+  const isPlaying = usePlayerStore((s) => s.isPlaying);
+  const isBuffering = usePlayerStore((s) => s.isBuffering);
+  const activeStreamQuality = usePlayerStore((s) => s.activeStreamQuality);
+  const togglePlay = usePlayerStore((s) => s.togglePlay);
+  const nextTrack = usePlayerStore((s) => s.nextTrack);
+  const prevTrack = usePlayerStore((s) => s.prevTrack);
+  const volume = usePlayerStore((s) => s.volume);
+  const setVolume = usePlayerStore((s) => s.setVolume);
+  const shuffle = usePlayerStore((s) => s.shuffle);
+  const toggleShuffle = usePlayerStore((s) => s.toggleShuffle);
+  const smartShuffle = usePlayerStore((s) => s.smartShuffle);
+  const toggleSmartShuffle = usePlayerStore((s) => s.toggleSmartShuffle);
+  const repeat = usePlayerStore((s) => s.repeat);
+  const toggleRepeat = usePlayerStore((s) => s.toggleRepeat);
+  const isLiked = usePlayerStore((s) =>
+    s.currentTrack ? hasLikedTrackId(s.likedTrackIds, s.currentTrack.id) : false
+  );
+  const blacklistTrack = usePlayerStore((s) => s.blacklistTrack);
+  const isQueueOpen = usePlayerStore((s) => s.isQueueOpen);
+  const setQueueOpen = usePlayerStore((s) => s.setQueueOpen);
+
+  const isLocalActive = useSyncStore((s) => s.isLocalActive);
+  const activeDeviceName = useSyncStore((s) => s.activeDeviceName);
+  const setDevicePickerOpen = useSyncStore((s) => s.setDevicePickerOpen);
 
   const [prevVolume, setPrevVolume] = useState(1);
   const [isAddToPlaylistOpen, setIsAddToPlaylistOpen] = useState(false);
   const [blacklisting, setBlacklisting] = useState(false);
-
-  const isLiked = currentTrack ? likedTrackIds.includes(currentTrack.id) : false;
-
-  useEffect(() => {
-    loadLikes();
-  }, []);
 
   const toggleMute = () => {
     if (volume > 0) {
@@ -89,25 +159,6 @@ export const DesktopPlayer: React.FC<DesktopPlayerProps> = ({ onToggleQueue }) =
 
   if (!currentTrack) return null;
 
-  const formatTime = (seconds: number) => {
-    if (!seconds || isNaN(seconds) || !isFinite(seconds)) return '0:00';
-    const mins = Math.floor(seconds / 60);
-    const secs = Math.floor(seconds % 60);
-    return `${mins}:${secs < 10 ? '0' : ''}${secs}`;
-  };
-
-  const trackDurSec = (currentTrack.duration_ms && currentTrack.duration_ms > 0) ? currentTrack.duration_ms / 1000 : 0;
-  const effectiveDuration = Math.max(
-    duration > 0 && isFinite(duration) ? duration : 0,
-    trackDurSec,
-    currentTime
-  );
-  const bufferedPercent = effectiveDuration > 0
-    ? Math.min(100, Math.max(0, (bufferedEnd / effectiveDuration) * 100))
-    : 0;
-  const playedPercent = effectiveDuration > 0
-    ? Math.min(100, Math.max(0, (Math.min(currentTime, effectiveDuration) / effectiveDuration) * 100))
-    : 0;
   const qualityLabel = formatQualityLabel(activeStreamQuality, getPreferredStreamFormat(), lang);
 
   return (
@@ -128,7 +179,7 @@ export const DesktopPlayer: React.FC<DesktopPlayerProps> = ({ onToggleQueue }) =
           }`}
         >
           {currentTrack.cover_url ? (
-            <img src={currentTrack.cover_url} alt="" className="w-full h-full object-cover" />
+            <img src={currentTrack.cover_url} alt="" decoding="async" className="w-full h-full object-cover" />
           ) : (
             <Music2 className="w-6 h-6 text-cat-mauve" />
           )}
@@ -209,50 +260,12 @@ export const DesktopPlayer: React.FC<DesktopPlayerProps> = ({ onToggleQueue }) =
           </button>
         </div>
 
-        {/* Timeline Bar */}
-        <div className="flex items-center gap-2 w-full text-xs font-mono text-cat-subtext0">
-          <span>{formatTime(currentTime)}</span>
-          <div className="relative flex-1 flex items-center">
-            <div
-              className={`absolute inset-x-0 h-1 rounded-full overflow-hidden pointer-events-none ${
-                isGlass ? 'bg-white/20' : 'bg-cat-surface1'
-              }`}
-            >
-              <div
-                className={`h-full transition-all duration-300 ${
-                  isGlass ? 'bg-white/30' : 'bg-cat-overlay0/50'
-                }`}
-                style={{ width: `${bufferedPercent}%` }}
-              />
-              {isGlass && (
-                <div
-                  className="absolute inset-y-0 left-0 bg-white/95 rounded-full"
-                  style={{ width: `${playedPercent}%` }}
-                />
-              )}
-            </div>
-            <input
-              type="range"
-              min={0}
-              max={effectiveDuration || 100}
-              value={Math.min(currentTime, effectiveDuration || currentTime)}
-              onChange={(e) => seek(Number(e.target.value))}
-              className="relative z-10 w-full h-1 bg-transparent rounded-lg appearance-none cursor-pointer accent-cat-mauve"
-            />
-          </div>
-          <span>{formatTime(effectiveDuration)}</span>
-          {qualityLabel && (
-            <span
-              className={`hidden lg:inline-block px-2 py-0.5 text-[10px] font-sans font-semibold shrink-0 ${
-                isGlass
-                  ? 'rounded-full bg-white/10 text-white/80 border border-white/15'
-                  : 'rounded-md bg-cat-surface0 text-cat-subtext0 border border-cat-surface1/40'
-              }`}
-            >
-              {qualityLabel}
-            </span>
-          )}
-        </div>
+        {/* Timeline Bar (isolated subscription) */}
+        <DesktopPlayerTimeline
+          isGlass={isGlass}
+          trackDurationMs={currentTrack.duration_ms}
+          qualityLabel={qualityLabel}
+        />
 
         {/* Remote Playback Device Indicator */}
         {!isLocalActive && activeDeviceName && (
@@ -342,4 +355,4 @@ export const DesktopPlayer: React.FC<DesktopPlayerProps> = ({ onToggleQueue }) =
       />
     </div>
   );
-};
+});

@@ -6,20 +6,18 @@ import {
 import { useSyncStore } from '../store/syncStore';
 import { useI18nStore } from '../store/i18nStore';
 
-export const DevicePickerModal: React.FC = () => {
-  const { t } = useI18nStore();
-  const { 
-    isDevicePickerOpen, 
-    setDevicePickerOpen, 
-    devices, 
-    deviceId: myDeviceId,
-    deviceName,
-    setDeviceName,
-    activeDeviceId, 
-    activeDeviceName,
-    isLocalActive, 
-    transferPlayback 
-  } = useSyncStore();
+export const DevicePickerModal: React.FC = React.memo(() => {
+  const t = useI18nStore((s) => s.t);
+  const isDevicePickerOpen = useSyncStore((s) => s.isDevicePickerOpen);
+  const setDevicePickerOpen = useSyncStore((s) => s.setDevicePickerOpen);
+  const devices = useSyncStore((s) => s.devices);
+  const myDeviceId = useSyncStore((s) => s.deviceId);
+  const deviceName = useSyncStore((s) => s.deviceName);
+  const setDeviceName = useSyncStore((s) => s.setDeviceName);
+  const activeDeviceId = useSyncStore((s) => s.activeDeviceId);
+  const activeDeviceName = useSyncStore((s) => s.activeDeviceName);
+  const isLocalActive = useSyncStore((s) => s.isLocalActive);
+  const transferPlayback = useSyncStore((s) => s.transferPlayback);
 
   const [editingName, setEditingName] = useState(false);
   const [customName, setCustomName] = useState(deviceName);
@@ -222,4 +220,4 @@ export const DevicePickerModal: React.FC = () => {
       </div>
     </div>
   );
-};
+});

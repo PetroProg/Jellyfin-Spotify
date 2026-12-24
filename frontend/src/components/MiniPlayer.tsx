@@ -5,32 +5,51 @@ import { useSyncStore } from '../store/syncStore';
 import { useI18nStore } from '../store/i18nStore';
 import { useThemeStore } from '../store/themeStore';
 
-export const MiniPlayer: React.FC = () => {
-  const { t } = useI18nStore();
+const MiniPlayerProgressBar: React.FC<{ isGlass: boolean; trackDurationMs?: number }> = React.memo(
+  ({ isGlass, trackDurationMs }) => {
+    const currentTime = usePlayerStore((s) => s.currentTime);
+    const duration = usePlayerStore((s) => s.duration);
+
+    const trackDurSec = trackDurationMs && trackDurationMs > 0 ? trackDurationMs / 1000 : 0;
+    const effectiveDuration = Math.max(
+      duration > 0 && isFinite(duration) ? duration : 0,
+      trackDurSec,
+      currentTime
+    );
+    const progressPercent = effectiveDuration > 0 ? Math.min(100, (currentTime / effectiveDuration) * 100) : 0;
+
+    return (
+      <div
+        className={`absolute bottom-0 left-0 right-0 h-[2px] ${
+          isGlass ? 'bg-white/15' : 'bg-cat-surface1'
+        }`}
+      >
+        <div
+          className={`h-full transition-[width] duration-300 ${
+            isGlass ? 'bg-white/90' : 'bg-cat-mauve'
+          }`}
+          style={{ width: `${progressPercent}%` }}
+        />
+      </div>
+    );
+  }
+);
+
+export const MiniPlayer: React.FC = React.memo(() => {
+  const t = useI18nStore((s) => s.t);
   const isGlass = useThemeStore((s) => s.theme === 'liquid-glass');
-  const {
-    currentTrack,
-    isPlaying,
-    isBuffering,
-    togglePlay,
-    nextTrack,
-    currentTime,
-    duration,
-    setFullPlayerOpen,
-    isQueueOpen,
-    setQueueOpen
-  } = usePlayerStore();
-  const { isLocalActive, activeDeviceName } = useSyncStore();
+  const currentTrack = usePlayerStore((s) => s.currentTrack);
+  const isPlaying = usePlayerStore((s) => s.isPlaying);
+  const isBuffering = usePlayerStore((s) => s.isBuffering);
+  const togglePlay = usePlayerStore((s) => s.togglePlay);
+  const nextTrack = usePlayerStore((s) => s.nextTrack);
+  const setFullPlayerOpen = usePlayerStore((s) => s.setFullPlayerOpen);
+  const isQueueOpen = usePlayerStore((s) => s.isQueueOpen);
+  const setQueueOpen = usePlayerStore((s) => s.setQueueOpen);
+  const isLocalActive = useSyncStore((s) => s.isLocalActive);
+  const activeDeviceName = useSyncStore((s) => s.activeDeviceName);
 
   if (!currentTrack) return null;
-
-  const trackDurSec = (currentTrack.duration_ms && currentTrack.duration_ms > 0) ? currentTrack.duration_ms / 1000 : 0;
-  const effectiveDuration = Math.max(
-    duration > 0 && isFinite(duration) ? duration : 0,
-    trackDurSec,
-    currentTime
-  );
-  const progressPercent = effectiveDuration > 0 ? Math.min(100, (currentTime / effectiveDuration) * 100) : 0;
 
   return (
     <div
@@ -48,19 +67,8 @@ export const MiniPlayer: React.FC = () => {
             : 'bg-cat-surface0/95 backdrop-blur-md rounded-2xl shadow-2xl border border-cat-surface1/50'
         }`}
       >
-        {/* Progress Bar line at bottom */}
-        <div
-          className={`absolute bottom-0 left-0 right-0 h-[2px] ${
-            isGlass ? 'bg-white/15' : 'bg-cat-surface1'
-          }`}
-        >
-          <div
-            className={`h-full transition-all duration-300 ${
-              isGlass ? 'bg-white/90' : 'bg-cat-mauve'
-            }`}
-            style={{ width: `${progressPercent}%` }}
-          />
-        </div>
+        {/* Progress Bar line at bottom (isolated subscription so MiniPlayer doesn't re-render on timeupdate) */}
+        <MiniPlayerProgressBar isGlass={isGlass} trackDurationMs={currentTrack.duration_ms} />
 
         {/* Track Thumbnail & Info */}
         <div className="flex items-center gap-3 flex-1 min-w-0 pr-2">
@@ -72,7 +80,7 @@ export const MiniPlayer: React.FC = () => {
             }`}
           >
             {currentTrack.cover_url ? (
-              <img src={currentTrack.cover_url} alt="" className="w-full h-full object-cover" />
+              <img src={currentTrack.cover_url} alt="" decoding="async" className="w-full h-full object-cover" />
             ) : (
               <Music2 className="w-5 h-5 text-cat-mauve" />
             )}
@@ -131,4 +139,4 @@ export const MiniPlayer: React.FC = () => {
       </div>
     </div>
   );
-};
+});

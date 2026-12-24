@@ -17,22 +17,20 @@ import { apiRequest } from '../api/client';
 import { Track } from '../types';
 import { ArtistLinks } from './ArtistLinks';
 
-export const QueueModal: React.FC = () => {
-  const { t } = useI18nStore();
-  const {
-    isQueueOpen,
-    setQueueOpen,
-    queue,
-    currentIndex,
-    currentTrack,
-    recSeedPlaylistId,
-    isPlaying,
-    userQueuedCount,
-    playTrack,
-    reorderQueue,
-    removeFromQueue,
-    clearUpcomingQueue
-  } = usePlayerStore();
+export const QueueModal: React.FC = React.memo(() => {
+  const t = useI18nStore((s) => s.t);
+  const isQueueOpen = usePlayerStore((s) => s.isQueueOpen);
+  const setQueueOpen = usePlayerStore((s) => s.setQueueOpen);
+  const queue = usePlayerStore((s) => s.queue);
+  const currentIndex = usePlayerStore((s) => s.currentIndex);
+  const currentTrack = usePlayerStore((s) => s.currentTrack);
+  const recSeedPlaylistId = usePlayerStore((s) => s.recSeedPlaylistId);
+  const isPlaying = usePlayerStore((s) => s.isPlaying);
+  const userQueuedCount = usePlayerStore((s) => s.userQueuedCount);
+  const playTrack = usePlayerStore((s) => s.playTrack);
+  const reorderQueue = usePlayerStore((s) => s.reorderQueue);
+  const removeFromQueue = usePlayerStore((s) => s.removeFromQueue);
+  const clearUpcomingQueue = usePlayerStore((s) => s.clearUpcomingQueue);
 
   const [recommendations, setRecommendations] = useState<any[]>([]);
   const [draggedIndex, setDraggedIndex] = useState<number | null>(null);
@@ -198,7 +196,7 @@ export const QueueModal: React.FC = () => {
               <div className="flex items-center gap-3.5 p-3 rounded-2xl bg-cat-surface0/60 border border-cat-peach/20 shadow-sm">
                 <div className="w-12 h-12 rounded-xl bg-cat-surface1 overflow-hidden flex-shrink-0 flex items-center justify-center relative shadow-md">
                   {currentTrack.cover_url ? (
-                    <img src={currentTrack.cover_url} alt="" className="w-full h-full object-cover" />
+                    <img src={currentTrack.cover_url} alt="" decoding="async" className="w-full h-full object-cover" />
                   ) : (
                     <Music2 className="w-6 h-6 text-cat-subtext0" />
                   )}
@@ -256,7 +254,7 @@ export const QueueModal: React.FC = () => {
                       onDragOver={(e) => handleDragOver(e, i)}
                       onDrop={(e) => handleDrop(e, i)}
                       onDragEnd={handleDragEnd}
-                      className={`group flex items-center gap-2 p-2 sm:p-2.5 rounded-xl transition-all duration-150 border ${
+                      className={`track-row-cv group flex items-center gap-2 p-2 sm:p-2.5 rounded-xl transition-colors border ${
                         isDragged
                           ? 'opacity-40 bg-cat-surface0 border-cat-peach/40'
                           : isDragOver
@@ -284,7 +282,7 @@ export const QueueModal: React.FC = () => {
                         title={t('Play now', 'Включить сейчас')}
                       >
                         {track.cover_url ? (
-                          <img src={track.cover_url} alt="" className="w-full h-full object-cover" />
+                          <img src={track.cover_url} alt="" loading="lazy" decoding="async" className="w-full h-full object-cover" />
                         ) : (
                           <Music2 className="w-4 h-4 text-cat-subtext0" />
                         )}
@@ -374,7 +372,7 @@ export const QueueModal: React.FC = () => {
                     >
                       <div className="w-9 h-9 rounded-lg bg-cat-surface0 overflow-hidden flex-shrink-0 flex items-center justify-center">
                         {rec.cover_url ? (
-                          <img src={rec.cover_url} alt="" className="w-full h-full object-cover" />
+                          <img src={rec.cover_url} alt="" loading="lazy" decoding="async" className="w-full h-full object-cover" />
                         ) : (
                           <Music2 className="w-4 h-4 text-cat-subtext0" />
                         )}
@@ -403,4 +401,4 @@ export const QueueModal: React.FC = () => {
       </div>
     </div>
   );
-};
+});

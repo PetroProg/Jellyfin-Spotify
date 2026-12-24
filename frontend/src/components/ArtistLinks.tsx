@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import { splitArtistNames } from '../utils/artistParser';
 import { useNavigationStore } from '../store/navigationStore';
 
@@ -10,7 +10,7 @@ interface ArtistLinksProps {
   onNavigate?: () => void;
 }
 
-export const ArtistLinks: React.FC<ArtistLinksProps> = ({
+export const ArtistLinks: React.FC<ArtistLinksProps> = React.memo(({
   artist,
   className = '',
   linkClassName = '',
@@ -18,7 +18,7 @@ export const ArtistLinks: React.FC<ArtistLinksProps> = ({
   onNavigate,
 }) => {
   const openArtist = useNavigationStore((s) => s.openArtist);
-  const artists = splitArtistNames(artist);
+  const artists = useMemo(() => splitArtistNames(artist), [artist]);
 
   if (artists.length === 0) {
     return null;
@@ -55,4 +55,4 @@ export const ArtistLinks: React.FC<ArtistLinksProps> = ({
       ))}
     </span>
   );
-};
+});

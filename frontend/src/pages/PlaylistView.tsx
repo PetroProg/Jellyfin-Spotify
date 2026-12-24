@@ -1,9 +1,10 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { ArrowUpDown, Loader2, RefreshCw, Search, X } from 'lucide-react';
 import { Playlist, Track } from '../types';
 import { apiRequest } from '../api/client';
 import { PlaylistHeader } from '../components/PlaylistHeader';
 import { TrackRow } from '../components/TrackRow';
+import { VirtualTrackList } from '../components/VirtualTrackList';
 import { ContextMenu } from '../components/ContextMenu';
 import { AddToPlaylistModal } from '../components/AddToPlaylistModal';
 import { ScrollToTopButton } from '../components/ScrollToTopButton';
@@ -24,12 +25,12 @@ interface PlaylistViewProps {
 type SortField = 'position' | 'title' | 'artist' | 'album' | 'date' | 'duration';
 
 export const PlaylistView: React.FC<PlaylistViewProps> = ({ playlistId, onBack, onDeleted, onRenamed }) => {
-  const { t } = useI18nStore();
-  const offlineData = getOfflinePlaylistData(Number(playlistId));
-  const [playlist, setPlaylist] = useState<Playlist | null>(offlineData?.playlist || null);
-  const [tracks, setTracks] = useState<Track[]>(offlineData?.tracks || []);
+  const t = useI18nStore((s) => s.t);
+  const [initialOffline] = useState(() => getOfflinePlaylistData(Number(playlistId)));
+  const [playlist, setPlaylist] = useState<Playlist | null>(() => initialOffline?.playlist || null);
+  const [tracks, setTracks] = useState<Track[]>(() => initialOffline?.tracks || []);
   const [activeJob, setActiveJob] = useState<any>(null);
-  const [loading, setLoading] = useState(!offlineData?.playlist);
+  const [loading, setLoading] = useState(() => !initialOffline?.playlist);
   const [resuming, setResuming] = useState(false);
   const [sortField, setSortField] = useState<SortField>('position');
   const [sortAsc, setSortAsc] = useState(true);
@@ -42,7 +43,9 @@ export const PlaylistView: React.FC<PlaylistViewProps> = ({ playlistId, onBack, 
   const activePlaylistIdRef = useRef<number>(Number(playlistId));
   const requestSeqRef = useRef<number>(0);
 
-  const { playTrack, shufflePlay, toggleShuffle, addToQueue } = usePlayerStore();
+  const playTrack = usePlayerStore((s) => s.playTrack);
+  const shufflePlay = usePlayerStore((s) => s.shufflePlay);
+  const addToQueue = usePlayerStore((s) => s.addToQueue);
 
   usePageRefresh(() => loadData(true, true));
 
@@ -197,26 +200,56 @@ export const PlaylistView: React.FC<PlaylistViewProps> = ({ playlistId, onBack, 
     }
   };
 
-  const sortedTracks = [...tracks].sort((a, b) => {
-    let comp = 0;
-    if (sortField === 'title') comp = a.title.localeCompare(b.title);
-    else if (sortField === 'artist') comp = a.artist.localeCompare(b.artist);
-    else if (sortField === 'album') comp = (a.album || '').localeCompare(b.album || '');
-    else if (sortField === 'duration') comp = a.duration_ms - b.duration_ms;
-    else if (sortField === 'date') comp = (a.added_at || '').localeCompare(b.added_at || '');
-    else comp = (a.position || 0) - (b.position || 0);
+  const sortedTracks = useMemo(() => {
+    return [...tracks].sort((a, b) => {
+      let comp = 0;
+      if (sortField === 'title') comp = a.title.localeCompare(b.title);
+      else if (sortField === 'artist') comp = a.artist.localeCompare(b.artist);
+      else if (sortField === 'album') comp = (a.album || '').localeCompare(b.album || '');
+      else if (sortField === 'duration') comp = a.duration_ms - b.duration_ms;
+      else if (sortField === 'date') comp = (a.added_at || '').localeCompare(b.added_at || '');
+      else comp = (a.position || 0) - (b.position || 0);
 
-    return sortAsc ? comp : -comp;
-  });
+      return sortAsc ? comp : -comp;
+    });
+  }, [tracks, sortField, sortAsc]);
+
+  const sortedIndexById = useMemo(() => {
+    const map = new Map<number, number>();
+    sortedTracks.forEach((tr, idx) => {
+      if (!map.has(tr.id)) map.set(tr.id, idx);
+    });
+    return map;
+  }, [sortedTracks]);
 
   const normalizedSearch = searchQuery.trim().toLowerCase();
-  const searchTokens = normalizedSearch ? normalizedSearch.split(/\s+/).filter(Boolean) : [];
-  const visibleTracks = searchTokens.length === 0
-    ? sortedTracks
-    : sortedTracks.filter((tr) => {
-        const haystack = `${tr.title || ''} ${tr.artist || ''} ${tr.album || ''}`.toLowerCase();
-        return searchTokens.every((tok) => haystack.includes(tok));
-      });
+  const visibleTracks = useMemo(() => {
+    if (!normalizedSearch) return sortedTracks;
+    const searchTokens = normalizedSearch.split(/\s+/).filter(Boolean);
+    if (searchTokens.length === 0) return sortedTracks;
+    return sortedTracks.filter((tr) => {
+      const haystack = `${tr.title || ''} ${tr.artist || ''} ${tr.album || ''}`.toLowerCase();
+      return searchTokens.every((tok) => haystack.includes(tok));
+    });
+  }, [sortedTracks, normalizedSearch]);
+
+  const sortedTracksRef = useRef(sortedTracks);
+  sortedTracksRef.current = sortedTracks;
+
+  const handlePlayRow = useCallback(
+    (track: Track, fullIdx: number) => {
+      playTrack(track, sortedTracksRef.current, fullIdx, Number(playlistId));
+    },
+    [playTrack, playlistId]
+  );
+
+  const handleOpenMenu = useCallback((e: React.MouseEvent, track: Track) => {
+    setMenuState({ track, pos: { x: e.clientX, y: e.clientY } });
+  }, []);
+
+  const handleOpenPlaylists = useCallback((track: Track) => {
+    setAddToPlaylistTrack(track);
+  }, []);
 
   const handleToggleSearch = () => {
     setSearchOpen((prev) => {
@@ -514,7 +547,7 @@ export const PlaylistView: React.FC<PlaylistViewProps> = ({ playlistId, onBack, 
       </div>
 
       {/* Tracks List */}
-      <div className="space-y-0.5">
+      <div>
         {visibleTracks.length === 0 ? (
           <div className="py-12 text-center text-cat-subtext0 text-sm">
             {normalizedSearch.length > 0 ? (
@@ -550,24 +583,26 @@ export const PlaylistView: React.FC<PlaylistViewProps> = ({ playlistId, onBack, 
             )}
           </div>
         ) : (
-          visibleTracks.map((track, i) => {
-            const fullIdx = normalizedSearch.length > 0
-              ? sortedTracks.findIndex((st) => st.id === track.id)
-              : i;
-            return (
-              <TrackRow
-                key={`${track.id}-${i}`}
-                track={track}
-                index={fullIdx >= 0 ? fullIdx : i}
-                playlistName={playlist.name}
-                onPlay={() =>
-                  playTrack(track, sortedTracks, fullIdx >= 0 ? fullIdx : i, Number(playlistId))
-                }
-                onOpenMenu={(e, t) => setMenuState({ track: t, pos: { x: e.clientX, y: e.clientY } })}
-                onOpenPlaylists={(t) => setAddToPlaylistTrack(t)}
-              />
-            );
-          })
+          <VirtualTrackList
+            items={visibleTracks}
+            containerRef={containerRef}
+            getItemKey={(track, i) => `${track.id}-${i}`}
+            renderItem={(track, i) => {
+              const fullIdx = normalizedSearch.length > 0
+                ? (sortedIndexById.get(track.id) ?? i)
+                : i;
+              return (
+                <TrackRow
+                  track={track}
+                  index={fullIdx}
+                  playlistName={playlist.name}
+                  onPlay={handlePlayRow}
+                  onOpenMenu={handleOpenMenu}
+                  onOpenPlaylists={handleOpenPlaylists}
+                />
+              );
+            }}
+          />
         )}
       </div>
 

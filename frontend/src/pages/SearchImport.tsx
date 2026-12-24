@@ -63,7 +63,10 @@ export const SearchImport: React.FC<SearchImportProps> = ({ onOpenPlaylist, onBa
   const [addToPlaylistTrack, setAddToPlaylistTrack] = useState<Track | null>(null);
   const [addToPlaylistSpotify, setAddToPlaylistSpotify] = useState<SpotifySearchResult | null>(null);
 
-  const { playTrack, addToQueue, likedTrackIds, currentTrack } = usePlayerStore();
+  const playTrack = usePlayerStore((s) => s.playTrack);
+  const addToQueue = usePlayerStore((s) => s.addToQueue);
+  const likedTrackIds = usePlayerStore((s) => s.likedTrackIds);
+  const currentTrack = usePlayerStore((s) => s.currentTrack);
 
   const loadPlaylists = async () => {
     try {
@@ -108,12 +111,21 @@ export const SearchImport: React.FC<SearchImportProps> = ({ onOpenPlaylist, onBa
     }
   };
 
+  const hasActiveJob = jobs.some((j) => j.status === 'downloading' || j.status === 'pending');
+
   useEffect(() => {
     loadJobs();
     loadPlaylists();
-    const interval = setInterval(loadJobs, 2500);
-    return () => clearInterval(interval);
   }, []);
+
+  useEffect(() => {
+    const intervalMs = hasActiveJob ? 2500 : 12000;
+    const interval = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      loadJobs();
+    }, intervalMs);
+    return () => clearInterval(interval);
+  }, [hasActiveJob]);
 
   usePageRefresh(async () => {
     const q = searchQuery.trim();

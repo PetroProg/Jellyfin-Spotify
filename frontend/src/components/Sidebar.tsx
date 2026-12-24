@@ -15,7 +15,7 @@ interface SidebarProps {
   onOpenTrash?: () => void;
 }
 
-export const Sidebar: React.FC<SidebarProps> = ({
+export const Sidebar: React.FC<SidebarProps> = React.memo(({
   currentTab,
   setCurrentTab,
   playlists,
@@ -25,7 +25,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   trashCount = 0,
   onOpenTrash,
 }) => {
-  const { t, td } = useI18nStore();
+  const t = useI18nStore((s) => s.t);
+  const td = useI18nStore((s) => s.td);
   const isGlass = useThemeStore((s) => s.theme === 'liquid-glass');
 
   const navItemClass = (active: boolean) =>
@@ -141,7 +142,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 }`}
               >
                 {p.cover_url ? (
-                  <img src={p.cover_url} alt="" className="w-full h-full object-cover" />
+                  <img src={p.cover_url} alt="" loading="lazy" decoding="async" className="w-full h-full object-cover" />
                 ) : (
                   <Music2 className="w-3.5 h-3.5" />
                 )}
@@ -178,4 +179,4 @@ export const Sidebar: React.FC<SidebarProps> = ({
       )}
     </aside>
   );
-};
+});

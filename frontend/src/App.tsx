@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback, Suspense, lazy } from 'react';
 import { WifiOff } from 'lucide-react';
 import { useAuthStore } from './store/authStore';
 import { apiRequest } from './api/client';
@@ -11,11 +11,6 @@ import { DesktopPlayer } from './components/DesktopPlayer';
 import { QueueModal } from './components/QueueModal';
 import { GlobalDownloadBar } from './components/GlobalDownloadBar';
 import { Home } from './pages/Home';
-import { PlaylistView } from './pages/PlaylistView';
-import { SearchImport } from './pages/SearchImport';
-import { LikedSongs } from './pages/LikedSongs';
-import { ArtistView } from './pages/ArtistView';
-import { Settings } from './pages/Settings';
 import { Login } from './pages/Login';
 import { Register } from './pages/Register';
 import { usePlayerStore } from './store/playerStore';
@@ -23,7 +18,6 @@ import { useNavigationStore } from './store/navigationStore';
 import { useOfflineStore } from './store/offlineStore';
 import { ToastContainer } from './components/ToastContainer';
 import { ConfirmModal } from './components/ConfirmModal';
-import { PlaylistTrashModal } from './components/PlaylistTrashModal';
 import { DevicePickerModal } from './components/DevicePickerModal';
 import { LiquidBackdrop } from './components/LiquidBackdrop';
 import { PullToRefresh } from './components/PullToRefresh';
@@ -40,9 +34,21 @@ import { checkAndApplyPwaUpdateIfIdle } from './utils/pwaUpdate';
 import { runRegisteredPageRefreshes } from './utils/pullRefresh';
 import { useI18nStore, tr } from './store/i18nStore';
 
+// Code-split heavy secondary views to speed up cold startup in PWA & Android WebView
+const PlaylistView = lazy(() => import('./pages/PlaylistView').then((m) => ({ default: m.PlaylistView })));
+const SearchImport = lazy(() => import('./pages/SearchImport').then((m) => ({ default: m.SearchImport })));
+const LikedSongs = lazy(() => import('./pages/LikedSongs').then((m) => ({ default: m.LikedSongs })));
+const ArtistView = lazy(() => import('./pages/ArtistView').then((m) => ({ default: m.ArtistView })));
+const Settings = lazy(() => import('./pages/Settings').then((m) => ({ default: m.Settings })));
+const PlaylistTrashModal = lazy(() =>
+  import('./components/PlaylistTrashModal').then((m) => ({ default: m.PlaylistTrashModal }))
+);
+
 export const App: React.FC = () => {
-  const { isAuthenticated, isLoading, fetchMe } = useAuthStore();
-  const { t } = useI18nStore();
+  const isAuthenticated = useAuthStore((s) => s.isAuthenticated);
+  const isLoading = useAuthStore((s) => s.isLoading);
+  const fetchMe = useAuthStore((s) => s.fetchMe);
+  const t = useI18nStore((s) => s.t);
   const isGlass = useThemeStore((s) => s.theme === 'liquid-glass');
   const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
   
@@ -60,7 +66,12 @@ export const App: React.FC = () => {
     return cached.length > 0 ? cached : getAllOfflinePlaylists();
   });
   const [isOnline, setIsOnline] = useState(typeof navigator !== 'undefined' ? navigator.onLine : true);
-  const { isQueueOpen, setQueueOpen } = usePlayerStore();
+  const isQueueOpen = usePlayerStore((s) => s.isQueueOpen);
+  const setQueueOpen = usePlayerStore((s) => s.setQueueOpen);
+  const handleToggleQueue = useCallback(() => {
+    const cur = usePlayerStore.getState().isQueueOpen;
+    usePlayerStore.getState().setQueueOpen(!cur);
+  }, []);
   
   // Create Playlist Modal
   const [showCreateModal, setShowCreateModal] = useState(false);
@@ -491,54 +502,62 @@ export const App: React.FC = () => {
             onRefresh={handlePullToRefresh}
             disabled={isFullPlayerOpen || isQueueOpen || showCreateModal || showTrashModal || isDevicePickerOpen}
           >
-            {currentTab === 'home' && (
-              <Home
-                playlists={playlists}
-                trashCount={trashCount}
-                onOpenTrash={() => setShowTrashModal(true)}
-                onSelectPlaylist={handleSelectPlaylist}
-                onCreatePlaylist={() => setShowCreateModal(true)}
-                onOpenImport={() => navigateTo('search', null, true)}
-                onOpenLiked={() => navigateTo('liked', null, true)}
-              />
-            )}
+            <Suspense
+              fallback={
+                <div className="flex-1 flex items-center justify-center text-cat-subtext0 text-sm">
+                  {t('Loading...', 'Загрузка...')}
+                </div>
+              }
+            >
+              {currentTab === 'home' && (
+                <Home
+                  playlists={playlists}
+                  trashCount={trashCount}
+                  onOpenTrash={() => setShowTrashModal(true)}
+                  onSelectPlaylist={handleSelectPlaylist}
+                  onCreatePlaylist={() => setShowCreateModal(true)}
+                  onOpenImport={() => navigateTo('search', null, true)}
+                  onOpenLiked={() => navigateTo('liked', null, true)}
+                />
+              )}
 
-            {currentTab === 'playlist' && selectedPlaylistId && (
-              <PlaylistView
-                key={selectedPlaylistId}
-                playlistId={selectedPlaylistId}
-                onBack={handleBack}
-                onRenamed={() => {
-                  loadPlaylists();
-                }}
-                onDeleted={() => {
-                  loadPlaylists();
-                  navigateTo('home', null, true);
-                }}
-              />
-            )}
+              {currentTab === 'playlist' && selectedPlaylistId && (
+                <PlaylistView
+                  key={selectedPlaylistId}
+                  playlistId={selectedPlaylistId}
+                  onBack={handleBack}
+                  onRenamed={() => {
+                    loadPlaylists();
+                  }}
+                  onDeleted={() => {
+                    loadPlaylists();
+                    navigateTo('home', null, true);
+                  }}
+                />
+              )}
 
-            {currentTab === 'search' && (
-              <SearchImport
-                onOpenPlaylist={(id) => {
-                  handleSelectPlaylist(id);
-                  loadPlaylists();
-                }}
-                onBack={handleBack}
-              />
-            )}
+              {currentTab === 'search' && (
+                <SearchImport
+                  onOpenPlaylist={(id) => {
+                    handleSelectPlaylist(id);
+                    loadPlaylists();
+                  }}
+                  onBack={handleBack}
+                />
+              )}
 
-            {currentTab === 'liked' && <LikedSongs onBack={handleBack} />}
+              {currentTab === 'liked' && <LikedSongs onBack={handleBack} />}
 
-            {currentTab === 'artist' && selectedArtistName && (
-              <ArtistView
-                key={selectedArtistName}
-                artistName={selectedArtistName}
-                onBack={handleBack}
-              />
-            )}
+              {currentTab === 'artist' && selectedArtistName && (
+                <ArtistView
+                  key={selectedArtistName}
+                  artistName={selectedArtistName}
+                  onBack={handleBack}
+                />
+              )}
 
-            {currentTab === 'settings' && <Settings onBack={handleBack} />}
+              {currentTab === 'settings' && <Settings onBack={handleBack} />}
+            </Suspense>
           </PullToRefresh>
         </main>
       </div>
@@ -552,7 +571,7 @@ export const App: React.FC = () => {
       />
 
       {/* Desktop Bottom Player */}
-      <DesktopPlayer onToggleQueue={() => setQueueOpen(!isQueueOpen)} />
+      <DesktopPlayer onToggleQueue={handleToggleQueue} />
 
       {/* Mobile Floating Mini Player */}
       <MiniPlayer />
@@ -633,14 +652,18 @@ export const App: React.FC = () => {
       <AndroidUpdateBanner />
 
       {/* Playlist Trash Modal (7-day recovery) */}
-      <PlaylistTrashModal
-        isOpen={showTrashModal}
-        onClose={() => setShowTrashModal(false)}
-        onRestored={() => {
-          loadPlaylists();
-        }}
-        onCountChange={(count) => setTrashCount(count)}
-      />
+      {showTrashModal && (
+        <Suspense fallback={null}>
+          <PlaylistTrashModal
+            isOpen={showTrashModal}
+            onClose={() => setShowTrashModal(false)}
+            onRestored={() => {
+              loadPlaylists();
+            }}
+            onCountChange={(count) => setTrashCount(count)}
+          />
+        </Suspense>
+      )}
 
       {/* Modern Confirmation Modal */}
       <ConfirmModal />

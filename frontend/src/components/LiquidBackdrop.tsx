@@ -1,37 +1,47 @@
 import React, { useEffect, useState } from 'react';
 import { useThemeStore } from '../store/themeStore';
 import { usePlayerStore } from '../store/playerStore';
+import { AmbientBackdropResult, useAmbientCover } from '../utils/ambientBackdrop';
 
 /**
  * Full-viewport ambient blurred cover-art backdrop for the Liquid Glass theme.
- * Renders nothing when Catppuccin Mocha is active.
+ * Uses a tiny pre-blurred offscreen canvas texture so the GPU never runs a 76px
+ * full-screen Gaussian blur filter on repaints. Renders nothing when Catppuccin Mocha is active.
  */
-export const LiquidBackdrop: React.FC<{ coverOverride?: string | null }> = ({ coverOverride }) => {
+export const LiquidBackdrop: React.FC<{ coverOverride?: string | null }> = React.memo(({ coverOverride }) => {
   const theme = useThemeStore((s) => s.theme);
+  const isGlass = theme === 'liquid-glass';
   const trackCover = usePlayerStore((s) => s.currentTrack?.cover_url || null);
+  const isFullPlayerOpen = usePlayerStore((s) => s.isFullPlayerOpen);
   const activeCover = coverOverride !== undefined ? coverOverride : trackCover;
 
-  const [displayedCover, setDisplayedCover] = useState<string | null>(activeCover);
-  const [previousCover, setPreviousCover] = useState<string | null>(null);
+  const ambient = useAmbientCover(activeCover, isGlass);
+  const [displayed, setDisplayed] = useState<AmbientBackdropResult>(ambient);
+  const [previous, setPrevious] = useState<AmbientBackdropResult | null>(null);
   const [fadingIn, setFadingIn] = useState(false);
 
   useEffect(() => {
-    if (theme !== 'liquid-glass') return;
-    if (activeCover === displayedCover) return;
+    if (!isGlass) return;
+    if (ambient.url === displayed.url) return;
 
-    setPreviousCover(displayedCover);
-    setDisplayedCover(activeCover);
+    setPrevious(displayed.url ? displayed : null);
+    setDisplayed(ambient);
     setFadingIn(true);
 
     const timer = window.setTimeout(() => {
-      setPreviousCover(null);
+      setPrevious(null);
       setFadingIn(false);
-    }, 900);
+    }, 750);
 
     return () => window.clearTimeout(timer);
-  }, [activeCover, displayedCover, theme]);
+  }, [ambient.url, ambient.needsCssBlur, displayed.url, isGlass]);
 
-  if (theme !== 'liquid-glass') return null;
+  if (!isGlass || (isFullPlayerOpen && coverOverride === undefined)) return null;
+
+  const imgClass = (needsCssBlur: boolean) =>
+    needsCssBlur
+      ? 'absolute inset-0 w-full h-full object-cover scale-110 blur-[28px] saturate-[1.35] brightness-[0.72] transition-opacity duration-700'
+      : 'absolute inset-0 w-full h-full object-cover scale-110 transition-opacity duration-700';
 
   return (
     <div
@@ -51,25 +61,23 @@ export const LiquidBackdrop: React.FC<{ coverOverride?: string | null }> = ({ co
       />
 
       {/* Previous cover during crossfade */}
-      {previousCover && (
+      {previous?.url && (
         <img
-          src={previousCover}
+          src={previous.url}
           alt=""
           decoding="async"
-          className="absolute inset-0 w-full h-full object-cover scale-125 blur-[76px] saturate-[1.45] brightness-[0.72] opacity-75 transition-opacity duration-700"
+          className={`${imgClass(previous.needsCssBlur)} opacity-75`}
         />
       )}
 
-      {/* Current blurred album artwork */}
-      {displayedCover && (
+      {/* Current pre-blurred ambient album artwork */}
+      {displayed.url && (
         <img
-          key={displayedCover}
-          src={displayedCover}
+          key={displayed.url}
+          src={displayed.url}
           alt=""
           decoding="async"
-          className={`absolute inset-0 w-full h-full object-cover scale-125 blur-[76px] saturate-[1.45] brightness-[0.74] transition-opacity duration-700 ${
-            fadingIn ? 'opacity-90' : 'opacity-85'
-          }`}
+          className={`${imgClass(displayed.needsCssBlur)} ${fadingIn ? 'opacity-90' : 'opacity-85'}`}
         />
       )}
 
@@ -84,4 +92,4 @@ export const LiquidBackdrop: React.FC<{ coverOverride?: string | null }> = ({ co
       <div className="absolute inset-0 bg-[#1a1924]/30" />
     </div>
   );
-};
+});

@@ -29,27 +29,16 @@ function isInteractiveDragTarget(target: EventTarget | null): boolean {
 }
 
 function isInsideFixedOverlay(target: EventTarget | null, boundary: HTMLElement): boolean {
-  let node = target instanceof Element ? target : null;
-  while (node && node !== boundary) {
-    const pos = window.getComputedStyle(node).position;
-    if (pos === 'fixed') return true;
-    node = node.parentElement;
-  }
-  return false;
+  if (!(target instanceof Element)) return false;
+  const fixedEl = target.closest('[role="dialog"], [aria-modal="true"], .fixed');
+  return Boolean(fixedEl && boundary.contains(fixedEl));
 }
 
 function hasScrolledAncestor(target: EventTarget | null, boundary: HTMLElement): boolean {
   let node = target instanceof Element ? target : null;
   while (node && node !== boundary) {
     if (node.scrollTop > 1) {
-      const style = window.getComputedStyle(node);
-      const oy = style.overflowY;
-      if (
-        (oy === 'auto' || oy === 'scroll' || oy === 'overlay') &&
-        node.scrollHeight > node.clientHeight + 1
-      ) {
-        return true;
-      }
+      return true;
     }
     node = node.parentElement;
   }
@@ -177,6 +166,15 @@ export const PullToRefresh: React.FC<PullToRefreshProps> = ({
       }, SETTLE_MS);
     };
 
+    let moveListenerAttached = false;
+
+    const detachMoveListener = () => {
+      if (moveListenerAttached) {
+        moveListenerAttached = false;
+        root.removeEventListener('touchmove', handleTouchMove);
+      }
+    };
+
     const handleTouchStart = (e: TouchEvent) => {
       if (disabledRef.current) return;
       if (phaseRef.current === 'refreshing') return;
@@ -184,6 +182,7 @@ export const PullToRefresh: React.FC<PullToRefreshProps> = ({
         if (pulling) resetToIdle(true);
         tracking = false;
         pulling = false;
+        detachMoveListener();
         return;
       }
 
@@ -198,18 +197,30 @@ export const PullToRefresh: React.FC<PullToRefreshProps> = ({
       currentPull = 0;
       startX = e.touches[0].clientX;
       startY = e.touches[0].clientY;
+
+      // Only attach a non-passive touchmove listener while starting from scrollTop === 0.
+      // Everywhere else in a scrolled page, browser compositor-thread async scrolling stays 100% unblocked!
+      if (!moveListenerAttached) {
+        moveListenerAttached = true;
+        root.addEventListener('touchmove', handleTouchMove, { passive: false });
+      }
     };
 
     const handleTouchMove = (e: TouchEvent) => {
-      if (!tracking) return;
+      if (!tracking) {
+        detachMoveListener();
+        return;
+      }
       if (disabledRef.current || phaseRef.current === 'refreshing') {
         tracking = false;
         pulling = false;
+        detachMoveListener();
         return;
       }
 
       if (e.touches.length !== 1) {
         tracking = false;
+        detachMoveListener();
         if (pulling) {
           pulling = false;
           resetToIdle(true);
@@ -225,9 +236,10 @@ export const PullToRefresh: React.FC<PullToRefreshProps> = ({
         const dist = Math.hypot(dx, dy);
         if (dist < DEADZONE_PX) return;
 
-        // Abort if user is scrolling up/sideways or scroll container moved
+        // Abort immediately if user is scrolling down the page (dy <= 0) or swiping sideways
         if (dy <= 0 || Math.abs(dx) > dy * 0.85 || hasScrolledAncestor(e.target, root)) {
           tracking = false;
+          detachMoveListener();
           return;
         }
 
@@ -266,6 +278,7 @@ export const PullToRefresh: React.FC<PullToRefreshProps> = ({
     };
 
     const finishTouch = (cancelled: boolean) => {
+      detachMoveListener();
       if (!tracking) return;
       tracking = false;
 
@@ -313,14 +326,13 @@ export const PullToRefresh: React.FC<PullToRefreshProps> = ({
     const handleTouchCancel = () => finishTouch(true);
 
     root.addEventListener('touchstart', handleTouchStart, { passive: true });
-    root.addEventListener('touchmove', handleTouchMove, { passive: false });
     root.addEventListener('touchend', handleTouchEnd, { passive: true });
     root.addEventListener('touchcancel', handleTouchCancel, { passive: true });
 
     return () => {
       clearSettleTimer();
+      detachMoveListener();
       root.removeEventListener('touchstart', handleTouchStart);
-      root.removeEventListener('touchmove', handleTouchMove);
       root.removeEventListener('touchend', handleTouchEnd);
       root.removeEventListener('touchcancel', handleTouchCancel);
     };

@@ -5,9 +5,13 @@ import { apiRequest } from '../api/client';
 import { useI18nStore } from '../store/i18nStore';
 import { ArtistLinks } from './ArtistLinks';
 
-export const QueuePanel: React.FC = () => {
-  const { t } = useI18nStore();
-  const { queue, currentIndex, playTrack, currentTrack, recSeedPlaylistId } = usePlayerStore();
+export const QueuePanel: React.FC = React.memo(() => {
+  const t = useI18nStore((s) => s.t);
+  const queue = usePlayerStore((s) => s.queue);
+  const currentIndex = usePlayerStore((s) => s.currentIndex);
+  const playTrack = usePlayerStore((s) => s.playTrack);
+  const currentTrack = usePlayerStore((s) => s.currentTrack);
+  const recSeedPlaylistId = usePlayerStore((s) => s.recSeedPlaylistId);
   const [recommendations, setRecommendations] = useState<any[]>([]);
 
   useEffect(() => {
@@ -51,7 +55,7 @@ export const QueuePanel: React.FC = () => {
             >
               <div className="w-10 h-10 rounded-lg bg-cat-surface0 overflow-hidden flex-shrink-0 flex items-center justify-center">
                 {track.cover_url ? (
-                  <img src={track.cover_url} alt="" className="w-full h-full object-cover" />
+                  <img src={track.cover_url} alt="" loading="lazy" decoding="async" className="w-full h-full object-cover" />
                 ) : (
                   <Music2 className="w-4 h-4 text-cat-subtext0" />
                 )}
@@ -82,7 +86,7 @@ export const QueuePanel: React.FC = () => {
               >
                 <div className="w-9 h-9 rounded-lg bg-cat-surface0 overflow-hidden flex-shrink-0 flex items-center justify-center">
                   {rec.cover_url ? (
-                    <img src={rec.cover_url} alt="" className="w-full h-full object-cover" />
+                    <img src={rec.cover_url} alt="" loading="lazy" decoding="async" className="w-full h-full object-cover" />
                   ) : (
                     <Music2 className="w-4 h-4 text-cat-subtext0" />
                   )}
@@ -108,4 +112,4 @@ export const QueuePanel: React.FC = () => {
       </div>
     </aside>
   );
-};
+});

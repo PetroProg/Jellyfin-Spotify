@@ -4,7 +4,7 @@ import { Track, SpotifySearchResult } from '../types';
 import { apiRequest } from '../api/client';
 import { toast } from '../store/toastStore';
 import { useOfflineStore } from '../store/offlineStore';
-import { usePlayerStore } from '../store/playerStore';
+import { usePlayerStore, hasLikedTrackId } from '../store/playerStore';
 import { useI18nStore, formatTrackCount } from '../store/i18nStore';
 import {
   shouldTrackBeCachedOffline,
@@ -48,10 +48,11 @@ export const AddToPlaylistModal: React.FC<AddToPlaylistModalProps> = ({
   const pendingToggles = useRef<Map<number, number>>(new Map());
   const [optimisticSpotifyLiked, setOptimisticSpotifyLiked] = useState<boolean | null>(null);
 
-  const { likedTrackIds, toggleLikeTrack } = usePlayerStore();
+  const likedTrackIds = usePlayerStore((s) => s.likedTrackIds);
+  const toggleLikeTrack = usePlayerStore((s) => s.toggleLikeTrack);
   const rawLiked = activeTrack
-    ? likedTrackIds.includes(activeTrack.id)
-    : (spotifyTrack?.local_track ? likedTrackIds.includes(spotifyTrack.local_track.id) : false);
+    ? hasLikedTrackId(likedTrackIds, activeTrack.id)
+    : (spotifyTrack?.local_track ? hasLikedTrackId(likedTrackIds, spotifyTrack.local_track.id) : false);
   const isLiked = optimisticSpotifyLiked !== null ? optimisticSpotifyLiked : rawLiked;
 
   // New playlist inline creation

@@ -80,15 +80,13 @@ export const ArtistView: React.FC<ArtistViewProps> = ({ artistName, onBack }) =>
   const { lang, t } = useI18nStore();
   const isGlass = useThemeStore((s) => s.theme === 'liquid-glass');
   const openArtist = useNavigationStore((s) => s.openArtist);
-  const {
-    currentTrack,
-    isPlaying,
-    isBuffering,
-    playTrack,
-    shufflePlay,
-    addToQueue,
-    likedTrackIds,
-  } = usePlayerStore();
+  const currentTrack = usePlayerStore((s) => s.currentTrack);
+  const isPlaying = usePlayerStore((s) => s.isPlaying);
+  const isBuffering = usePlayerStore((s) => s.isBuffering);
+  const playTrack = usePlayerStore((s) => s.playTrack);
+  const shufflePlay = usePlayerStore((s) => s.shufflePlay);
+  const addToQueue = usePlayerStore((s) => s.addToQueue);
+  const likedTrackIds = usePlayerStore((s) => s.likedTrackIds);
 
   const [data, setData] = useState<ArtistPageData | null>(null);
   const [loading, setLoading] = useState(true);

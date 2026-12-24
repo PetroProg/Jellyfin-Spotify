@@ -60,7 +60,7 @@ const ACCENT_STYLES: Record<string, { badgeBg: string; border: string; glow: str
   }
 };
 
-export const Home: React.FC<HomeProps> = ({
+export const Home: React.FC<HomeProps> = React.memo(({
   playlists,
   trashCount = 0,
   onOpenTrash,
@@ -69,8 +69,10 @@ export const Home: React.FC<HomeProps> = ({
   onOpenImport,
   onOpenLiked,
 }) => {
-  const { user } = useAuthStore();
-  const { lang, t, td } = useI18nStore();
+  const user = useAuthStore((s) => s.user);
+  const lang = useI18nStore((s) => s.lang);
+  const t = useI18nStore((s) => s.t);
+  const td = useI18nStore((s) => s.td);
   const isGlass = useThemeStore((s) => s.theme === 'liquid-glass');
 
   const getTimeGreeting = () => {
@@ -273,7 +275,7 @@ export const Home: React.FC<HomeProps> = ({
             >
               <div className="w-12 h-12 rounded-xl bg-white/10 overflow-hidden flex items-center justify-center border border-white/15 shadow-md flex-shrink-0">
                 {playlist.cover_url ? (
-                  <img src={playlist.cover_url} alt="" className="w-full h-full object-cover" />
+                  <img src={playlist.cover_url} alt="" loading="lazy" decoding="async" className="w-full h-full object-cover" />
                 ) : (
                   <Music2 className="w-5 h-5 text-cat-mauve" />
                 )}
@@ -400,6 +402,8 @@ export const Home: React.FC<HomeProps> = ({
                         <img
                           src={mix.cover_url}
                           alt=""
+                          loading="lazy"
+                          decoding="async"
                           className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                         />
                       ) : (
@@ -523,6 +527,8 @@ export const Home: React.FC<HomeProps> = ({
                     <img
                       src={playlist.cover_url}
                       alt=""
+                      loading="lazy"
+                      decoding="async"
                       className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                     />
                   ) : (
@@ -551,4 +557,4 @@ export const Home: React.FC<HomeProps> = ({
       <ScrollToTopButton containerRef={containerRef} />
     </div>
   );
-};
+});

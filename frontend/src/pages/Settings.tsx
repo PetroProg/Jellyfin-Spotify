@@ -352,7 +352,8 @@ export const Settings: React.FC<SettingsProps> = ({ onBack }) => {
   const containerRef = useRef<HTMLDivElement>(null);
 
   // Crossfade & Library Backup/Restore
-  const { crossfade, setCrossfade } = usePlayerStore();
+  const crossfade = usePlayerStore((s) => s.crossfade);
+  const setCrossfade = usePlayerStore((s) => s.setCrossfade);
   const [exportingBackup, setExportingBackup] = useState(false);
   const [importingBackup, setImportingBackup] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);

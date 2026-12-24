@@ -1,10 +1,11 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { Heart, Play, Shuffle, ArrowLeft, Download, Check, Loader2, RefreshCw } from 'lucide-react';
 import { Track, DownloadJob } from '../types';
 import { apiRequest } from '../api/client';
 import { useOfflineStore } from '../store/offlineStore';
 import { getOfflinePlaylistData, saveOfflinePlaylistData, partitionCachedTracks } from '../utils/offline';
 import { TrackRow } from '../components/TrackRow';
+import { VirtualTrackList } from '../components/VirtualTrackList';
 import { ContextMenu } from '../components/ContextMenu';
 import { AddToPlaylistModal } from '../components/AddToPlaylistModal';
 import { ScrollToTopButton } from '../components/ScrollToTopButton';
@@ -18,11 +19,12 @@ interface LikedSongsProps {
 }
 
 export const LikedSongs: React.FC<LikedSongsProps> = ({ onBack }) => {
-  const { lang, t } = useI18nStore();
+  const lang = useI18nStore((s) => s.lang);
+  const t = useI18nStore((s) => s.t);
   const LIKED_PLAYLIST_ID = -1;
   const CACHED_LIKED_TRACKS_KEY = 'jellyfy_cached_liked_tracks';
 
-  const getInitialTracks = (): Track[] => {
+  const [tracks, setTracks] = useState<Track[]>(() => {
     try {
       const offline = getOfflinePlaylistData(LIKED_PLAYLIST_ID);
       if (offline && offline.tracks && offline.tracks.length > 0) return offline.tracks;
@@ -33,11 +35,8 @@ export const LikedSongs: React.FC<LikedSongsProps> = ({ onBack }) => {
       }
     } catch (_) {}
     return [];
-  };
-
-  const initialTracks = getInitialTracks();
-  const [tracks, setTracks] = useState<Track[]>(initialTracks);
-  const [loading, setLoading] = useState(initialTracks.length === 0);
+  });
+  const [loading, setLoading] = useState(() => tracks.length === 0);
   const [menuState, setMenuState] = useState<{ track: Track; pos: { x: number; y: number } } | null>(null);
   const [addToPlaylistTrack, setAddToPlaylistTrack] = useState<Track | null>(null);
   const [activeJob, setActiveJob] = useState<DownloadJob | null>(null);
@@ -53,7 +52,28 @@ export const LikedSongs: React.FC<LikedSongsProps> = ({ onBack }) => {
   const downloading = !!offlineProgress?.inProgress;
   const progressText = offlineProgress ? `${offlineProgress.done}/${offlineProgress.total}` : '';
 
-  const { playTrack, shufflePlay, toggleShuffle, addToQueue, likedTrackIds } = usePlayerStore();
+  const playTrack = usePlayerStore((s) => s.playTrack);
+  const shufflePlay = usePlayerStore((s) => s.shufflePlay);
+  const addToQueue = usePlayerStore((s) => s.addToQueue);
+  const likedCount = usePlayerStore((s) => s.likedTrackIds.length);
+
+  const tracksRef = useRef(tracks);
+  tracksRef.current = tracks;
+
+  const handlePlayRow = useCallback(
+    (track: Track, index: number) => {
+      playTrack(track, tracksRef.current, index, LIKED_PLAYLIST_ID);
+    },
+    [playTrack]
+  );
+
+  const handleOpenMenu = useCallback((e: React.MouseEvent, track: Track) => {
+    setMenuState({ track, pos: { x: e.clientX, y: e.clientY } });
+  }, []);
+
+  const handleOpenPlaylists = useCallback((track: Track) => {
+    setAddToPlaylistTrack(track);
+  }, []);
 
   const loadLikes = async (force = false) => {
     try {
@@ -134,26 +154,38 @@ export const LikedSongs: React.FC<LikedSongsProps> = ({ onBack }) => {
   }, []);
 
   useEffect(() => {
-    if (likedTrackIds.length !== tracks.length) {
+    if (likedCount !== tracks.length) {
       loadLikes();
     }
-  }, [likedTrackIds.length]);
+  }, [likedCount]);
 
-  const pollJobs = async () => {
+  const pollJobs = useCallback(async () => {
+    if (typeof document !== 'undefined' && document.hidden) return;
     try {
       const data = await apiRequest<{ jobs: DownloadJob[] }>('/spotify/jobs');
       const likedJob = (data.jobs || []).find(
         (j) => (j.playlist_name === 'Любимые треки' || j.playlist_id === null) && (j.status === 'downloading' || j.status === 'pending')
-      );
-      setActiveJob(likedJob || null);
+      ) || null;
+      setActiveJob((prev) => {
+        if (
+          prev?.id === likedJob?.id &&
+          prev?.status === likedJob?.status &&
+          prev?.downloaded_tracks === likedJob?.downloaded_tracks &&
+          prev?.current_track === likedJob?.current_track
+        ) {
+          return prev;
+        }
+        return likedJob;
+      });
     } catch (_) {}
-  };
+  }, []);
 
   useEffect(() => {
     pollJobs();
-    const interval = setInterval(pollJobs, 2500);
+    const intervalMs = activeJob ? 3000 : 15000;
+    const interval = setInterval(pollJobs, intervalMs);
     return () => clearInterval(interval);
-  }, []);
+  }, [pollJobs, Boolean(activeJob)]);
 
   usePageRefresh(async () => {
     await Promise.allSettled([loadLikes(true), pollJobs()]);
@@ -491,7 +523,7 @@ export const LikedSongs: React.FC<LikedSongsProps> = ({ onBack }) => {
       </div>
 
       {/* Tracklist */}
-      <div className="space-y-0.5">
+      <div>
         {loading ? (
           <div className="py-12 text-center text-cat-subtext0 text-sm">
             {t('Loading Liked Songs...', 'Загрузка любимых треков...')}
@@ -501,18 +533,22 @@ export const LikedSongs: React.FC<LikedSongsProps> = ({ onBack }) => {
             {t('You do not have any Liked Songs yet', 'У вас пока нет любимых треков')}
           </div>
         ) : (
-          tracks.map((track, i) => (
-            <TrackRow
-              key={track.id}
-              track={track}
-              index={i}
-              playlistName="Любимые треки"
-              isLikedOverride={true}
-              onPlay={() => playTrack(track, tracks, i, LIKED_PLAYLIST_ID)}
-              onOpenMenu={(e, t) => setMenuState({ track: t, pos: { x: e.clientX, y: e.clientY } })}
-              onOpenPlaylists={(t) => setAddToPlaylistTrack(t)}
-            />
-          ))
+          <VirtualTrackList
+            items={tracks}
+            containerRef={containerRef}
+            getItemKey={(track) => track.id}
+            renderItem={(track, i) => (
+              <TrackRow
+                track={track}
+                index={i}
+                playlistName="Любимые треки"
+                isLikedOverride={true}
+                onPlay={handlePlayRow}
+                onOpenMenu={handleOpenMenu}
+                onOpenPlaylists={handleOpenPlaylists}
+              />
+            )}
+          />
         )}
       </div>
 

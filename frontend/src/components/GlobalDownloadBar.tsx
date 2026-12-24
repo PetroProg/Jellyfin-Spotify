@@ -15,13 +15,14 @@ interface GlobalDownloadBarProps {
   currentTab?: string;
 }
 
-export const GlobalDownloadBar: React.FC<GlobalDownloadBarProps> = ({
+export const GlobalDownloadBar: React.FC<GlobalDownloadBarProps> = React.memo(({
   onOpenPlaylist,
   onOpenLiked,
 }) => {
-  const { t, td } = useI18nStore();
+  const t = useI18nStore((s) => s.t);
+  const td = useI18nStore((s) => s.td);
   const isGlass = useThemeStore((s) => s.theme === 'liquid-glass');
-  const currentTrack = usePlayerStore((s) => s.currentTrack);
+  const hasCurrentTrack = usePlayerStore((s) => Boolean(s.currentTrack));
   const [backendJobs, setBackendJobs] = useState<DownloadJob[]>([]);
   const offlineProgressMap = useOfflineStore((s) => s.progress);
   const [pendingOutbox, setPendingOutbox] = useState(0);
@@ -30,27 +31,59 @@ export const GlobalDownloadBar: React.FC<GlobalDownloadBarProps> = ({
     return subscribeOutbox((count) => setPendingOutbox(count));
   }, []);
 
-  const pollJobs = async () => {
+  const hasActiveBackendJob = backendJobs.some((j) => j.status === 'downloading' || j.status === 'pending');
+
+  const pollJobs = React.useCallback(async () => {
+    if (typeof document !== 'undefined' && document.hidden) return;
     try {
       const data = await apiRequest<{ jobs: DownloadJob[] }>('/spotify/jobs');
-      setBackendJobs(data.jobs || []);
+      const nextJobs = data.jobs || [];
+      setBackendJobs((prev) => {
+        if (prev.length === nextJobs.length) {
+          let same = true;
+          for (let i = 0; i < prev.length; i++) {
+            const a = prev[i];
+            const b = nextJobs[i];
+            if (
+              a.id !== b.id ||
+              a.status !== b.status ||
+              a.downloaded_tracks !== b.downloaded_tracks ||
+              a.total_tracks !== b.total_tracks ||
+              a.current_track !== b.current_track
+            ) {
+              same = false;
+              break;
+            }
+          }
+          if (same) return prev;
+        }
+        return nextJobs;
+      });
     } catch {
       // Ignore background poll errors (e.g. if not logged in or network blip)
     }
-  };
+  }, []);
 
   useEffect(() => {
     pollJobs();
-    const interval = setInterval(pollJobs, 2500);
+    const intervalMs = hasActiveBackendJob ? 3000 : 15000;
+    const interval = setInterval(pollJobs, intervalMs);
     const onSoftRefresh = () => {
       pollJobs();
     };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        pollJobs();
+      }
+    };
     window.addEventListener('jellyfy:soft_refresh', onSoftRefresh);
+    document.addEventListener('visibilitychange', onVisibilityChange);
     return () => {
       clearInterval(interval);
       window.removeEventListener('jellyfy:soft_refresh', onSoftRefresh);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
     };
-  }, []);
+  }, [pollJobs, hasActiveBackendJob]);
 
   const activeBackendJob = backendJobs.find((j) => j.status === 'downloading');
 
@@ -63,10 +96,10 @@ export const GlobalDownloadBar: React.FC<GlobalDownloadBarProps> = ({
   const hasOffline = !!activeOfflineEntry;
 
   const mobileMarginClass = isGlass
-    ? currentTrack
+    ? hasCurrentTrack
       ? 'mb-[calc(138px+max(10px,env(safe-area-inset-bottom)))] mx-3 rounded-2xl md:mb-2 md:mx-3'
       : 'mb-[calc(72px+max(10px,env(safe-area-inset-bottom)))] mx-3 rounded-2xl md:mb-2 md:mx-3'
-    : currentTrack
+    : hasCurrentTrack
       ? 'mb-[calc(116px+env(safe-area-inset-bottom))] md:mb-0'
       : 'mb-[calc(56px+env(safe-area-inset-bottom))] md:mb-0';
 
@@ -212,4 +245,4 @@ export const GlobalDownloadBar: React.FC<GlobalDownloadBarProps> = ({
       </div>
     </div>
   );
-};
+});

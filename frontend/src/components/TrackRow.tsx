@@ -1,7 +1,7 @@
 import React from 'react';
 import { Play, MoreHorizontal, Music2, Heart, Loader2 } from 'lucide-react';
 import { Track } from '../types';
-import { usePlayerStore } from '../store/playerStore';
+import { usePlayerStore, hasLikedTrackId } from '../store/playerStore';
 import { useI18nStore } from '../store/i18nStore';
 import { useThemeStore } from '../store/themeStore';
 import { ArtistLinks } from './ArtistLinks';
@@ -11,53 +11,55 @@ interface TrackRowProps {
   index: number;
   playlistName?: string;
   isLikedOverride?: boolean;
-  onPlay: () => void;
+  onPlay: ((track: Track, index: number) => void) | (() => void);
   onOpenMenu: (e: React.MouseEvent, track: Track) => void;
   onOpenPlaylists?: (track: Track) => void;
 }
 
-export const TrackRow: React.FC<TrackRowProps> = ({
+const formatDuration = (ms: number) => {
+  const totalSecs = Math.floor(ms / 1000);
+  const mins = Math.floor(totalSecs / 60);
+  const secs = totalSecs % 60;
+  return `${mins}:${secs < 10 ? '0' : ''}${secs}`;
+};
+
+const formatDate = (dateStr: string | undefined, lang: string) => {
+  if (!dateStr) return '-';
+  try {
+    const d = new Date(dateStr.includes('T') ? dateStr : `${dateStr.replace(' ', 'T')}Z`);
+    if (isNaN(d.getTime())) return '-';
+    return d.toLocaleDateString(lang === 'en' ? 'en-US' : 'ru-RU', { day: 'numeric', month: 'short', year: 'numeric' });
+  } catch {
+    return '-';
+  }
+};
+
+export const TrackRow: React.FC<TrackRowProps> = React.memo(({
   track,
   index,
-  playlistName,
   isLikedOverride,
   onPlay,
   onOpenMenu,
   onOpenPlaylists,
 }) => {
-  const { currentTrack, isPlaying, likedTrackIds } = usePlayerStore();
-  const { lang, t } = useI18nStore();
+  const isCurrent = usePlayerStore((s) => s.currentTrack?.id === track.id);
+  const isCurrentPlaying = usePlayerStore((s) => s.currentTrack?.id === track.id && s.isPlaying);
+  const isLiked = usePlayerStore((s) =>
+    isLikedOverride !== undefined ? isLikedOverride : hasLikedTrackId(s.likedTrackIds, track.id)
+  );
+  const lang = useI18nStore((s) => s.lang);
+  const t = useI18nStore((s) => s.t);
   const isGlass = useThemeStore((s) => s.theme === 'liquid-glass');
-  const isCurrent = currentTrack?.id === track.id;
-  const isLiked = isLikedOverride !== undefined ? isLikedOverride : likedTrackIds.includes(track.id);
-
-  const formatDuration = (ms: number) => {
-    const totalSecs = Math.floor(ms / 1000);
-    const mins = Math.floor(totalSecs / 60);
-    const secs = totalSecs % 60;
-    return `${mins}:${secs < 10 ? '0' : ''}${secs}`;
-  };
-
-  const formatDate = (dateStr?: string) => {
-    if (!dateStr) return '-';
-    try {
-      const d = new Date(dateStr.includes('T') ? dateStr : `${dateStr.replace(' ', 'T')}Z`);
-      if (isNaN(d.getTime())) return '-';
-      return d.toLocaleDateString(lang === 'en' ? 'en-US' : 'ru-RU', { day: 'numeric', month: 'short', year: 'numeric' });
-    } catch {
-      return '-';
-    }
-  };
 
   const displayAlbum = track.album || '-';
 
   return (
     <div
-      onClick={onPlay}
-      className={`group flex items-center justify-between px-3 py-2.5 rounded-2xl cursor-pointer transition-all ${
+      onClick={() => (onPlay as (track: Track, index: number) => void)(track, index)}
+      className={`track-row-cv group flex items-center justify-between px-3 py-2.5 rounded-2xl cursor-pointer transition-colors ${
         isGlass
           ? isCurrent
-            ? 'bg-white/[0.13] border border-white/[0.18] shadow-[inset_0_1px_0_rgba(255,255,255,0.22)] backdrop-blur-md text-cat-mauve'
+            ? 'bg-white/[0.15] border border-white/[0.20] shadow-[inset_0_1px_0_rgba(255,255,255,0.22)] text-cat-mauve'
             : 'border border-transparent hover:bg-white/[0.08] text-cat-text'
           : isCurrent
             ? 'bg-cat-surface0/90 text-cat-mauve'
@@ -67,7 +69,7 @@ export const TrackRow: React.FC<TrackRowProps> = ({
       {/* Col 1: Index / Play Icon & Cover & Title (+ mobile artist) */}
       <div className="flex items-center gap-3 min-w-0 flex-1 md:w-2/5 md:flex-initial pr-2">
         <div className="w-6 text-center text-xs font-mono text-cat-subtext0 flex-shrink-0">
-          {isCurrent && isPlaying ? (
+          {isCurrentPlaying ? (
             <div className="flex items-center justify-center gap-0.5 h-3">
               <span className="w-0.5 h-full bg-cat-mauve animate-pulse" />
               <span className="w-0.5 h-2 bg-cat-mauve animate-pulse" />
@@ -81,7 +83,13 @@ export const TrackRow: React.FC<TrackRowProps> = ({
 
         <div className="w-10 h-10 rounded-xl bg-cat-mantle overflow-hidden flex-shrink-0 flex items-center justify-center border border-cat-surface1/20">
           {track.cover_url ? (
-            <img src={track.cover_url} alt="" className="w-full h-full object-cover" />
+            <img
+              src={track.cover_url}
+              alt=""
+              loading="lazy"
+              decoding="async"
+              className="w-full h-full object-cover"
+            />
           ) : (
             <Music2 className="w-4 h-4 text-cat-subtext0" />
           )}
@@ -119,7 +127,7 @@ export const TrackRow: React.FC<TrackRowProps> = ({
 
       {/* Col 4: Date Added (desktop xl+) */}
       <div className="hidden xl:block w-28 text-xs text-cat-subtext0/80 truncate pr-3 font-sans">
-        {formatDate(track.added_at)}
+        {formatDate(track.added_at, lang)}
       </div>
 
       {/* Col 5: Duration & Heart & 3-Dots Menu */}
@@ -154,4 +162,4 @@ export const TrackRow: React.FC<TrackRowProps> = ({
       </div>
     </div>
   );
-};
+});

@@ -1,10 +1,10 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import { 
   ChevronDown, Heart, Shuffle, SkipBack, Play, Pause, 
   SkipForward, Repeat, Repeat1, Music2, Sparkles,
   Ban, Radio, ListMusic, Loader2
 } from 'lucide-react';
-import { usePlayerStore } from '../store/playerStore';
+import { usePlayerStore, hasLikedTrackId } from '../store/playerStore';
 import { useSyncStore } from '../store/syncStore';
 import { AddToPlaylistModal } from './AddToPlaylistModal';
 import { ArtistLinks } from './ArtistLinks';
@@ -12,46 +12,107 @@ import { toast } from '../store/toastStore';
 import { useI18nStore } from '../store/i18nStore';
 import { useThemeStore } from '../store/themeStore';
 import { formatQualityLabel, getPreferredStreamFormat } from '../utils/networkQuality';
+import { useAmbientCover } from '../utils/ambientBackdrop';
 
-export const FullPlayer: React.FC = () => {
-  const { lang, t } = useI18nStore();
+const formatFullPlayerTime = (seconds: number) => {
+  if (!seconds || isNaN(seconds) || !isFinite(seconds)) return '0:00';
+  const mins = Math.floor(seconds / 60);
+  const secs = Math.floor(seconds % 60);
+  return `${mins}:${secs < 10 ? '0' : ''}${secs}`;
+};
+
+const FullPlayerTimeline: React.FC<{ isGlass: boolean; trackDurationMs?: number }> = React.memo(
+  ({ isGlass, trackDurationMs }) => {
+    const currentTime = usePlayerStore((s) => s.currentTime);
+    const duration = usePlayerStore((s) => s.duration);
+    const bufferedEnd = usePlayerStore((s) => s.bufferedEnd);
+    const seek = usePlayerStore((s) => s.seek);
+
+    const trackDurSec = trackDurationMs && trackDurationMs > 0 ? trackDurationMs / 1000 : 0;
+    const effectiveDuration = Math.max(
+      duration > 0 && isFinite(duration) ? duration : 0,
+      trackDurSec,
+      currentTime
+    );
+    const bufferedPercent = effectiveDuration > 0
+      ? Math.min(100, Math.max(0, (bufferedEnd / effectiveDuration) * 100))
+      : 0;
+    const playedPercent = effectiveDuration > 0
+      ? Math.min(100, Math.max(0, (Math.min(currentTime, effectiveDuration) / effectiveDuration) * 100))
+      : 0;
+
+    return (
+      <div className="relative z-10 space-y-1.5 mb-4">
+        <div className="relative flex items-center">
+          <div
+            className={`absolute inset-x-0 h-1.5 rounded-full overflow-hidden pointer-events-none ${
+              isGlass ? 'bg-white/20' : 'bg-cat-surface1'
+            }`}
+          >
+            <div
+              className={`h-full transition-[width] duration-300 ${
+                isGlass ? 'bg-white/30' : 'bg-cat-overlay0/50'
+              }`}
+              style={{ width: `${bufferedPercent}%` }}
+            />
+            {isGlass && (
+              <div
+                className="absolute inset-y-0 left-0 bg-white/95 rounded-full"
+                style={{ width: `${playedPercent}%` }}
+              />
+            )}
+          </div>
+          <input
+            type="range"
+            min={0}
+            max={effectiveDuration || 100}
+            value={Math.min(currentTime, effectiveDuration || currentTime)}
+            onChange={(e) => seek(Number(e.target.value))}
+            className="relative z-10 w-full h-1.5 bg-transparent rounded-lg appearance-none cursor-pointer accent-cat-mauve"
+          />
+        </div>
+        <div className="flex justify-between text-xs text-cat-subtext0 font-mono">
+          <span>{formatFullPlayerTime(currentTime)}</span>
+          <span>{formatFullPlayerTime(effectiveDuration)}</span>
+        </div>
+      </div>
+    );
+  }
+);
+
+export const FullPlayer: React.FC = React.memo(() => {
+  const lang = useI18nStore((s) => s.lang);
+  const t = useI18nStore((s) => s.t);
   const isGlass = useThemeStore((s) => s.theme === 'liquid-glass');
-  const {
-    currentTrack,
-    isPlaying,
-    isBuffering,
-    bufferedEnd,
-    activeStreamQuality,
-    currentTime,
-    duration,
-    togglePlay,
-    nextTrack,
-    prevTrack,
-    seek,
-    shuffle,
-    toggleShuffle,
-    smartShuffle,
-    toggleSmartShuffle,
-    repeat,
-    toggleRepeat,
-    isFullPlayerOpen,
-    setFullPlayerOpen,
-    likedTrackIds,
-    loadLikes,
-    blacklistTrack,
-    setQueueOpen,
-  } = usePlayerStore();
 
-  const { isLocalActive, activeDeviceName, setDevicePickerOpen } = useSyncStore();
+  const isFullPlayerOpen = usePlayerStore((s) => s.isFullPlayerOpen);
+  const currentTrack = usePlayerStore((s) => s.currentTrack);
+  const isPlaying = usePlayerStore((s) => s.isPlaying);
+  const isBuffering = usePlayerStore((s) => s.isBuffering);
+  const activeStreamQuality = usePlayerStore((s) => s.activeStreamQuality);
+  const togglePlay = usePlayerStore((s) => s.togglePlay);
+  const nextTrack = usePlayerStore((s) => s.nextTrack);
+  const prevTrack = usePlayerStore((s) => s.prevTrack);
+  const shuffle = usePlayerStore((s) => s.shuffle);
+  const toggleShuffle = usePlayerStore((s) => s.toggleShuffle);
+  const smartShuffle = usePlayerStore((s) => s.smartShuffle);
+  const toggleSmartShuffle = usePlayerStore((s) => s.toggleSmartShuffle);
+  const repeat = usePlayerStore((s) => s.repeat);
+  const toggleRepeat = usePlayerStore((s) => s.toggleRepeat);
+  const setFullPlayerOpen = usePlayerStore((s) => s.setFullPlayerOpen);
+  const isLiked = usePlayerStore((s) =>
+    s.currentTrack ? hasLikedTrackId(s.likedTrackIds, s.currentTrack.id) : false
+  );
+  const blacklistTrack = usePlayerStore((s) => s.blacklistTrack);
+  const setQueueOpen = usePlayerStore((s) => s.setQueueOpen);
+
+  const isLocalActive = useSyncStore((s) => s.isLocalActive);
+  const activeDeviceName = useSyncStore((s) => s.activeDeviceName);
+  const setDevicePickerOpen = useSyncStore((s) => s.setDevicePickerOpen);
 
   const [isAddToPlaylistOpen, setIsAddToPlaylistOpen] = useState(false);
   const [blacklisting, setBlacklisting] = useState(false);
-
-  const isLiked = currentTrack ? likedTrackIds.includes(currentTrack.id) : false;
-
-  useEffect(() => {
-    loadLikes();
-  }, []);
+  const ambientBackdrop = useAmbientCover(currentTrack?.cover_url, isGlass && isFullPlayerOpen);
 
   const handleBlacklistCurrent = async () => {
     if (!currentTrack || blacklisting) return;
@@ -74,25 +135,6 @@ export const FullPlayer: React.FC = () => {
 
   if (!isFullPlayerOpen || !currentTrack) return null;
 
-  const formatTime = (seconds: number) => {
-    if (!seconds || isNaN(seconds) || !isFinite(seconds)) return '0:00';
-    const mins = Math.floor(seconds / 60);
-    const secs = Math.floor(seconds % 60);
-    return `${mins}:${secs < 10 ? '0' : ''}${secs}`;
-  };
-
-  const trackDurSec = (currentTrack.duration_ms && currentTrack.duration_ms > 0) ? currentTrack.duration_ms / 1000 : 0;
-  const effectiveDuration = Math.max(
-    duration > 0 && isFinite(duration) ? duration : 0,
-    trackDurSec,
-    currentTime
-  );
-  const bufferedPercent = effectiveDuration > 0
-    ? Math.min(100, Math.max(0, (bufferedEnd / effectiveDuration) * 100))
-    : 0;
-  const playedPercent = effectiveDuration > 0
-    ? Math.min(100, Math.max(0, (Math.min(currentTime, effectiveDuration) / effectiveDuration) * 100))
-    : 0;
   const qualityLabel = formatQualityLabel(activeStreamQuality, getPreferredStreamFormat(), lang);
 
   const handleClose = () => {
@@ -109,14 +151,19 @@ export const FullPlayer: React.FC = () => {
         isGlass ? 'bg-[#1b1a24]' : 'bg-cat-base'
       }`}
     >
-      {/* Full-bleed blurred album artwork backdrop for Liquid Glass */}
+      {/* Full-bleed pre-blurred album artwork backdrop for Liquid Glass */}
       {isGlass && (
         <div aria-hidden="true" className="absolute inset-0 pointer-events-none overflow-hidden">
-          {currentTrack.cover_url ? (
+          {ambientBackdrop.url ? (
             <img
-              src={currentTrack.cover_url}
+              src={ambientBackdrop.url}
               alt=""
-              className="w-full h-full object-cover scale-125 blur-[72px] saturate-[1.55] brightness-[0.62]"
+              decoding="async"
+              className={
+                ambientBackdrop.needsCssBlur
+                  ? 'w-full h-full object-cover scale-110 blur-[28px] saturate-[1.35] brightness-[0.65]'
+                  : 'w-full h-full object-cover scale-110 brightness-[0.88]'
+              }
             />
           ) : (
             <div
@@ -238,41 +285,8 @@ export const FullPlayer: React.FC = () => {
         </div>
       </div>
 
-      {/* Timeline Scrubber */}
-      <div className="relative z-10 space-y-1.5 mb-4">
-        <div className="relative flex items-center">
-          <div
-            className={`absolute inset-x-0 h-1.5 rounded-full overflow-hidden pointer-events-none ${
-              isGlass ? 'bg-white/20' : 'bg-cat-surface1'
-            }`}
-          >
-            <div
-              className={`h-full transition-all duration-300 ${
-                isGlass ? 'bg-white/30' : 'bg-cat-overlay0/50'
-              }`}
-              style={{ width: `${bufferedPercent}%` }}
-            />
-            {isGlass && (
-              <div
-                className="absolute inset-y-0 left-0 bg-white/95 rounded-full"
-                style={{ width: `${playedPercent}%` }}
-              />
-            )}
-          </div>
-          <input
-            type="range"
-            min={0}
-            max={effectiveDuration || 100}
-            value={Math.min(currentTime, effectiveDuration || currentTime)}
-            onChange={(e) => seek(Number(e.target.value))}
-            className="relative z-10 w-full h-1.5 bg-transparent rounded-lg appearance-none cursor-pointer accent-cat-mauve"
-          />
-        </div>
-        <div className="flex justify-between text-xs text-cat-subtext0 font-mono">
-          <span>{formatTime(currentTime)}</span>
-          <span>{formatTime(effectiveDuration)}</span>
-        </div>
-      </div>
+      {/* Timeline Scrubber (isolated subscription) */}
+      <FullPlayerTimeline isGlass={isGlass} trackDurationMs={currentTrack.duration_ms} />
 
       {/* Playback Controls (Shuffle, Prev, Big Play, Next, Repeat) */}
       <div className="relative z-10 flex items-center justify-between px-2 mb-6">
@@ -370,4 +384,4 @@ export const FullPlayer: React.FC = () => {
       />
     </div>
   );
-};
+});

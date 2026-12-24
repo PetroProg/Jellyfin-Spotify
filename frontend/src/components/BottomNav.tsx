@@ -9,12 +9,12 @@ interface BottomNavProps {
   onClearSelectedPlaylist: () => void;
 }
 
-export const BottomNav: React.FC<BottomNavProps> = ({
+export const BottomNav: React.FC<BottomNavProps> = React.memo(({
   currentTab,
   setCurrentTab,
   onClearSelectedPlaylist,
 }) => {
-  const { t } = useI18nStore();
+  const t = useI18nStore((s) => s.t);
   const isGlass = useThemeStore((s) => s.theme === 'liquid-glass');
 
   const tabs = [
@@ -87,4 +87,4 @@ export const BottomNav: React.FC<BottomNavProps> = ({
       </div>
     </div>
   );
-};
+});

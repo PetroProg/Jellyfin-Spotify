@@ -61,20 +61,28 @@ body {
   color-scheme: dark;
 }
 
+/* Off-screen rendering optimization for long track & queue lists */
+.track-row-cv {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 60px;
+}
+
 /* ============================================================================
    Liquid Glass Materials & Surfaces (active ONLY under data-theme="liquid-glass")
+   GPU-tuned: fixed panels/docks keep real backdrop-filter blur, while scrollable
+   cards use smoked-glass translucent gradients so mobile/WebView scrolling stays 60fps.
    ============================================================================ */
 [data-theme="liquid-glass"] .lg-panel {
   background: linear-gradient(
     165deg,
-    rgba(30, 30, 38, 0.62) 0%,
-    rgba(22, 22, 29, 0.54) 100%
+    rgba(30, 30, 38, 0.68) 0%,
+    rgba(22, 22, 29, 0.60) 100%
   );
-  backdrop-filter: blur(36px) saturate(175%);
-  -webkit-backdrop-filter: blur(36px) saturate(175%);
+  backdrop-filter: blur(22px) saturate(155%);
+  -webkit-backdrop-filter: blur(22px) saturate(155%);
   border: 1px solid rgba(255, 255, 255, 0.16);
   box-shadow:
-    0 18px 48px rgba(0, 0, 0, 0.38),
+    0 16px 40px rgba(0, 0, 0, 0.36),
     inset 0 1px 0 rgba(255, 255, 255, 0.22),
     inset 0 -1px 0 rgba(255, 255, 255, 0.05);
 }
@@ -82,54 +90,52 @@ body {
 [data-theme="liquid-glass"] .lg-dock {
   background: linear-gradient(
     180deg,
-    rgba(34, 33, 44, 0.64) 0%,
-    rgba(24, 23, 32, 0.72) 100%
+    rgba(34, 33, 44, 0.72) 0%,
+    rgba(24, 23, 32, 0.80) 100%
   );
-  backdrop-filter: blur(40px) saturate(185%);
-  -webkit-backdrop-filter: blur(40px) saturate(185%);
+  backdrop-filter: blur(24px) saturate(160%);
+  -webkit-backdrop-filter: blur(24px) saturate(160%);
   border: 1px solid rgba(255, 255, 255, 0.18);
   box-shadow:
-    0 16px 40px rgba(0, 0, 0, 0.42),
+    0 14px 36px rgba(0, 0, 0, 0.40),
     inset 0 1px 0 rgba(255, 255, 255, 0.24),
     inset 0 -1px 0 rgba(255, 255, 255, 0.06);
+  contain: layout style;
 }
 
 [data-theme="liquid-glass"] .lg-card {
   background: linear-gradient(
     150deg,
-    rgba(255, 255, 255, 0.11) 0%,
+    rgba(255, 255, 255, 0.12) 0%,
     rgba(255, 255, 255, 0.055) 100%
   );
-  backdrop-filter: blur(24px) saturate(155%);
-  -webkit-backdrop-filter: blur(24px) saturate(155%);
   border: 1px solid rgba(255, 255, 255, 0.15);
   box-shadow:
-    0 10px 28px rgba(0, 0, 0, 0.22),
-    inset 0 1px 0 rgba(255, 255, 255, 0.2);
+    0 8px 24px rgba(0, 0, 0, 0.22),
+    inset 0 1px 0 rgba(255, 255, 255, 0.20);
+  contain: layout style;
 }
 
 [data-theme="liquid-glass"] .lg-card:hover {
   background: linear-gradient(
     150deg,
-    rgba(255, 255, 255, 0.16) 0%,
-    rgba(255, 255, 255, 0.09) 100%
+    rgba(255, 255, 255, 0.17) 0%,
+    rgba(255, 255, 255, 0.095) 100%
   );
   border-color: rgba(255, 255, 255, 0.24);
   box-shadow:
-    0 14px 34px rgba(0, 0, 0, 0.28),
+    0 12px 30px rgba(0, 0, 0, 0.28),
     inset 0 1px 0 rgba(255, 255, 255, 0.28);
 }
 
 [data-theme="liquid-glass"] .lg-pill {
-  background: rgba(255, 255, 255, 0.10);
-  backdrop-filter: blur(20px) saturate(150%);
-  -webkit-backdrop-filter: blur(20px) saturate(150%);
+  background: rgba(255, 255, 255, 0.11);
   border: 1px solid rgba(255, 255, 255, 0.17);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22);
 }
 
 [data-theme="liquid-glass"] .lg-pill:hover {
-  background: rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.17);
   border-color: rgba(255, 255, 255, 0.26);
 }
 
@@ -162,16 +168,36 @@ body {
 }
 
 /* Global frosted glass harmonization for existing sections, modals & drawers */
-[data-theme="liquid-glass"] section.bg-cat-mantle,
+[data-theme="liquid-glass"] section.bg-cat-mantle {
+  background-color: rgba(28, 27, 37, 0.64);
+  border-color: rgba(255, 255, 255, 0.15);
+  box-shadow:
+    0 12px 30px rgba(0, 0, 0, 0.26),
+    inset 0 1px 0 rgba(255, 255, 255, 0.18);
+}
+
 [data-theme="liquid-glass"] div.bg-cat-mantle.rounded-3xl,
 [data-theme="liquid-glass"] div.bg-cat-mantle\/95 {
-  background-color: rgba(28, 27, 37, 0.56);
-  backdrop-filter: blur(28px) saturate(165%);
-  -webkit-backdrop-filter: blur(28px) saturate(165%);
+  background-color: rgba(28, 27, 37, 0.68);
+  backdrop-filter: blur(18px) saturate(145%);
+  -webkit-backdrop-filter: blur(18px) saturate(145%);
   border-color: rgba(255, 255, 255, 0.15);
   box-shadow:
     0 14px 36px rgba(0, 0, 0, 0.28),
     inset 0 1px 0 rgba(255, 255, 255, 0.18);
+}
+
+@media (max-width: 767px) {
+  [data-theme="liquid-glass"] .lg-dock,
+  [data-theme="liquid-glass"] .lg-panel {
+    backdrop-filter: blur(14px) saturate(140%);
+    -webkit-backdrop-filter: blur(14px) saturate(140%);
+  }
+  [data-theme="liquid-glass"] div.bg-cat-mantle.rounded-3xl,
+  [data-theme="liquid-glass"] div.bg-cat-mantle\/95 {
+    backdrop-filter: blur(12px) saturate(135%);
+    -webkit-backdrop-filter: blur(12px) saturate(135%);
+  }
 }
 
 /* Form inputs & textareas in Liquid Glass */
