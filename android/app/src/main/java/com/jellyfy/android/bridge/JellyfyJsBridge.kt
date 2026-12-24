@@ -17,6 +17,8 @@ interface NativeAudioBridgeHandler {
     fun onBridgeSetEqualizer(bandsJson: String, normalizerEnabled: Boolean)
     fun onBridgeRequestStateSync()
     fun onBridgeOpenServerSettings()
+    fun onBridgeIsIgnoringBatteryOptimizations(): Boolean
+    fun onBridgeRequestIgnoreBatteryOptimizations()
 }
 
 class JellyfyJsBridge(
@@ -91,5 +93,15 @@ class JellyfyJsBridge(
     @JavascriptInterface
     fun openServerSettings() {
         handler.onBridgeOpenServerSettings()
+    }
+
+    @JavascriptInterface
+    fun isIgnoringBatteryOptimizations(): Boolean {
+        return handler.onBridgeIsIgnoringBatteryOptimizations()
+    }
+
+    @JavascriptInterface
+    fun requestIgnoreBatteryOptimizations() {
+        handler.onBridgeRequestIgnoreBatteryOptimizations()
     }
 }

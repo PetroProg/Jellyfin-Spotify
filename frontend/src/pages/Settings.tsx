@@ -57,7 +57,11 @@ import { useI18nStore } from '../store/i18nStore';
 import { useThemeStore, AppTheme } from '../store/themeStore';
 import { getDiagLogText, clearDiagLog } from '../utils/playbackDiag';
 import { usePageRefresh } from '../utils/pullRefresh';
-import { isNativeAndroidAudio } from '../utils/nativeAudioBridge';
+import {
+  isNativeAndroidAudio,
+  isNativeBatteryUnrestricted,
+  requestNativeBatteryUnrestricted,
+} from '../utils/nativeAudioBridge';
 
 interface SettingsProps {
   onBack?: () => void;
@@ -1121,13 +1125,24 @@ export const Settings: React.FC<SettingsProps> = ({ onBack }) => {
                   </p>
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={() => window.JellyfyNativeAudio?.openServerSettings?.()}
-                className="px-4 py-2 rounded-xl text-xs font-bold bg-cat-surface0 hover:bg-cat-surface1 text-cat-text border border-cat-surface1/60 transition-all cursor-pointer self-start sm:self-auto"
-              >
-                {t('Change server URL', 'Сменить адрес сервера')}
-              </button>
+              <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+                {!isNativeBatteryUnrestricted() && (
+                  <button
+                    type="button"
+                    onClick={() => requestNativeBatteryUnrestricted()}
+                    className="px-4 py-2 rounded-xl text-xs font-bold bg-cat-green text-cat-base hover:opacity-90 transition-all cursor-pointer"
+                  >
+                    {t('Unrestricted battery', 'Снять ограничения батареи')}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => window.JellyfyNativeAudio?.openServerSettings?.()}
+                  className="px-4 py-2 rounded-xl text-xs font-bold bg-cat-surface0 hover:bg-cat-surface1 text-cat-text border border-cat-surface1/60 transition-all cursor-pointer"
+                >
+                  {t('Change server URL', 'Сменить адрес сервера')}
+                </button>
+              </div>
             </div>
           </section>
         )}

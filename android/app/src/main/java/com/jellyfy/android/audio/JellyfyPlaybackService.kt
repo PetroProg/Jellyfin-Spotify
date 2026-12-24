@@ -1,28 +1,43 @@
 package com.jellyfy.android.audio
 
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import androidx.annotation.OptIn
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.app.ServiceCompat
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.CommandButton
-import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
+import androidx.media3.session.MediaStyleNotificationHelper
 import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionResult
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import com.jellyfy.android.MainActivity
 import com.jellyfy.android.R
+import okhttp3.Request
 import org.json.JSONArray
+import java.util.concurrent.Executors
 
 @OptIn(UnstableApi::class)
 class JellyfyPlaybackService : MediaSessionService() {
@@ -30,17 +45,26 @@ class JellyfyPlaybackService : MediaSessionService() {
     private lateinit var player: ExoPlayer
     private var mediaSession: MediaSession? = null
     private val dsp = NativeAudioDsp()
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val artworkExecutor = Executors.newSingleThreadExecutor()
 
     @Volatile
     private var userRequestedClose = false
 
     @Volatile
-    private var hasEnteredForeground = false
+    private var isForegroundActive = false
+
+    @Volatile
+    private var cachedArtworkUrl: String = ""
+
+    @Volatile
+    private var cachedArtworkBitmap: Bitmap? = null
 
     override fun onCreate() {
         super.onCreate()
 
         AudioCacheHolder.init(this)
+        ensureNotificationChannel()
 
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
@@ -78,15 +102,23 @@ class JellyfyPlaybackService : MediaSessionService() {
                     userRequestedClose = false
                     dsp.attachToSession(player.audioSessionId)
                 }
+                refreshPersistentNotification(forceStartForeground = isPlaying)
+            }
+
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                refreshPersistentNotification(forceStartForeground = false)
+            }
+
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                maybeLoadArtwork(mediaItem?.mediaMetadata?.artworkUri?.toString().orEmpty())
+                refreshPersistentNotification(forceStartForeground = false)
+            }
+
+            override fun onMediaMetadataChanged(mediaMetadata: MediaMetadata) {
+                maybeLoadArtwork(mediaMetadata.artworkUri?.toString().orEmpty())
+                refreshPersistentNotification(forceStartForeground = false)
             }
         })
-
-        val notificationProvider = DefaultMediaNotificationProvider.Builder(this)
-            .setChannelId(NOTIFICATION_CHANNEL_ID)
-            .setNotificationId(NOTIFICATION_ID)
-            .build()
-        notificationProvider.setSmallIcon(R.drawable.ic_notification_music)
-        setMediaNotificationProvider(notificationProvider)
 
         val openAppIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -111,32 +143,69 @@ class JellyfyPlaybackService : MediaSessionService() {
             .build()
     }
 
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_PREV -> {
+                if (player.currentPosition > 3_000L) {
+                    player.seekTo(0L)
+                } else if (player.hasPreviousMediaItem()) {
+                    player.seekToPreviousMediaItem()
+                } else {
+                    player.seekTo(0L)
+                }
+                refreshPersistentNotification(forceStartForeground = false)
+            }
+            ACTION_PLAY_PAUSE -> {
+                if (player.isPlaying) {
+                    player.pause()
+                } else {
+                    userRequestedClose = false
+                    player.play()
+                }
+                refreshPersistentNotification(forceStartForeground = player.playWhenReady)
+            }
+            ACTION_NEXT -> {
+                if (player.hasNextMediaItem()) {
+                    player.seekToNextMediaItem()
+                }
+                refreshPersistentNotification(forceStartForeground = false)
+            }
+            ACTION_CLOSE -> {
+                stopPlaybackAndShutdown()
+                return START_NOT_STICKY
+            }
+            ACTION_PROMOTE_FOREGROUND -> {
+                userRequestedClose = false
+                refreshPersistentNotification(forceStartForeground = true)
+            }
+            else -> {
+                // Route MEDIA_BUTTON / Bluetooth hardware intents into MediaSessionService
+                super.onStartCommand(intent, flags, startId)
+                if (!userRequestedClose && (isForegroundActive || player.mediaItemCount > 0)) {
+                    refreshPersistentNotification(forceStartForeground = !isForegroundActive)
+                }
+            }
+        }
+        return START_STICKY
+    }
+
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? {
         return mediaSession
     }
 
     /**
-     * Core guarantee: keep the MediaSessionService in foreground even when paused,
-     * so Android LMKD / Doze never kills the player process or dismisses Bluetooth/lockscreen
-     * controls until the user explicitly closes the app (Recents swipe or Close button).
+     * Intentionally bypasses Media3's default MediaNotificationManager which calls
+     * stopForeground(STOP_FOREGROUND_DETACH) on pause (causing Android LMKD/Doze to kill
+     * the process 2-3 minutes after pausing).
+     *
+     * Instead, we manage the MediaStyle foreground notification directly and NEVER call
+     * stopForeground until the user explicitly closes the app (Recents swipe or Close action).
      */
     override fun onUpdateNotification(
         session: MediaSession,
         startInForegroundRequired: Boolean
     ) {
-        val hasLoadedTrack = player.mediaItemCount > 0
-        val shouldKeepForeground = !userRequestedClose && hasLoadedTrack &&
-            (startInForegroundRequired || hasEnteredForeground || player.playWhenReady)
-
-        try {
-            super.onUpdateNotification(session, shouldKeepForeground)
-            if (shouldKeepForeground) {
-                hasEnteredForeground = true
-            }
-        } catch (_: IllegalStateException) {
-            // Android 12+ ForegroundServiceStartNotAllowedException fallback if called from background
-            runCatching { super.onUpdateNotification(session, startInForegroundRequired) }
-        }
+        refreshPersistentNotification(forceStartForeground = startInForegroundRequired)
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
@@ -146,6 +215,7 @@ class JellyfyPlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        artworkExecutor.shutdownNow()
         dsp.release()
         mediaSession?.run {
             player.release()
@@ -155,17 +225,189 @@ class JellyfyPlaybackService : MediaSessionService() {
         super.onDestroy()
     }
 
+    private fun ensureNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val nm = getSystemService(NotificationManager::class.java) ?: return
+            if (nm.getNotificationChannel(NOTIFICATION_CHANNEL_ID) == null) {
+                val channel = NotificationChannel(
+                    NOTIFICATION_CHANNEL_ID,
+                    "Воспроизведение Jellyfy",
+                    NotificationManager.IMPORTANCE_LOW
+                ).apply {
+                    description = "Управление плеером и удержание процесса в фоне"
+                    setShowBadge(false)
+                    lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                }
+                nm.createNotificationChannel(channel)
+            }
+        }
+    }
+
+    private fun refreshPersistentNotification(forceStartForeground: Boolean) {
+        val session = mediaSession ?: return
+        if (userRequestedClose) {
+            detachAndCancelNotification()
+            return
+        }
+
+        val hasMedia = player.mediaItemCount > 0 && player.currentMediaItem != null
+        if (!hasMedia && !forceStartForeground && !isForegroundActive) {
+            return
+        }
+
+        val notification = buildMediaNotification(session)
+
+        if (!isForegroundActive || forceStartForeground) {
+            val started = runCatching {
+                ServiceCompat.startForeground(
+                    this,
+                    NOTIFICATION_ID,
+                    notification,
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+                    } else {
+                        0
+                    }
+                )
+                isForegroundActive = true
+                true
+            }.getOrDefault(false)
+
+            if (!started) {
+                // Fallback if called from restricted background state
+                runCatching {
+                    NotificationManagerCompat.from(this).notify(NOTIFICATION_ID, notification)
+                }
+            }
+        } else {
+            // Update active foreground notification in-place WITHOUT EVER calling stopForeground!
+            runCatching {
+                NotificationManagerCompat.from(this).notify(NOTIFICATION_ID, notification)
+            }
+        }
+    }
+
+    private fun buildMediaNotification(session: MediaSession): Notification {
+        val meta = player.currentMediaItem?.mediaMetadata
+        val title = meta?.title?.toString()?.takeIf { it.isNotBlank() } ?: getString(R.string.app_name)
+        val artist = meta?.artist?.toString()?.takeIf { it.isNotBlank() } ?: "Пауза"
+        val isPlayingNow = player.isPlaying || (player.playWhenReady && player.playbackState == Player.STATE_BUFFERING)
+
+        val openAppIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val contentIntent = PendingIntent.getActivity(
+            this,
+            10,
+            openAppIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val prevAction = NotificationCompat.Action(
+            R.drawable.ic_skip_previous,
+            "Предыдущий",
+            serviceActionPendingIntent(ACTION_PREV, 11)
+        )
+        val playPauseAction = NotificationCompat.Action(
+            if (isPlayingNow) R.drawable.ic_pause else R.drawable.ic_play,
+            if (isPlayingNow) "Пауза" else "Воспроизвести",
+            serviceActionPendingIntent(ACTION_PLAY_PAUSE, 12)
+        )
+        val nextAction = NotificationCompat.Action(
+            R.drawable.ic_skip_next,
+            "Следующий",
+            serviceActionPendingIntent(ACTION_NEXT, 13)
+        )
+        val closeAction = NotificationCompat.Action(
+            R.drawable.ic_close_notification,
+            getString(R.string.notification_close),
+            serviceActionPendingIntent(ACTION_CLOSE, 14)
+        )
+
+        val builder = NotificationCompat.Builder(this, NOTIFICATION_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_notification_music)
+            .setContentTitle(title)
+            .setContentText(artist)
+            .setContentIntent(contentIntent)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setCategory(NotificationCompat.CATEGORY_TRANSPORT)
+            .setOnlyAlertOnce(true)
+            .setShowWhen(false)
+            .setOngoing(true)
+            .addAction(prevAction)
+            .addAction(playPauseAction)
+            .addAction(nextAction)
+            .addAction(closeAction)
+            .setStyle(
+                MediaStyleNotificationHelper.MediaStyle(session)
+                    .setShowActionsInCompactView(0, 1, 2)
+            )
+
+        val artUrl = meta?.artworkUri?.toString().orEmpty()
+        if (artUrl.isNotEmpty() && artUrl == cachedArtworkUrl && cachedArtworkBitmap != null) {
+            builder.setLargeIcon(cachedArtworkBitmap)
+        }
+
+        return builder.build()
+    }
+
+    private fun serviceActionPendingIntent(action: String, requestCode: Int): PendingIntent {
+        val intent = Intent(this, JellyfyPlaybackService::class.java).apply {
+            this.action = action
+        }
+        return PendingIntent.getService(
+            this,
+            requestCode,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+
+    private fun maybeLoadArtwork(url: String) {
+        if (url.isBlank() || url == cachedArtworkUrl) return
+        if (!url.startsWith("https://") && !url.startsWith("http://")) return
+        cachedArtworkUrl = url
+        cachedArtworkBitmap = null
+
+        artworkExecutor.execute {
+            val bmp = runCatching {
+                val req = Request.Builder().url(url).build()
+                AudioCacheHolder.getOkHttpClient().newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use null
+                    val bytes = resp.body?.bytes() ?: return@use null
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                }
+            }.getOrNull()
+
+            if (bmp != null && url == cachedArtworkUrl) {
+                cachedArtworkBitmap = bmp
+                mainHandler.post {
+                    if (!userRequestedClose && player.mediaItemCount > 0) {
+                        refreshPersistentNotification(forceStartForeground = false)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun detachAndCancelNotification() {
+        isForegroundActive = false
+        runCatching {
+            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        }
+        runCatching {
+            NotificationManagerCompat.from(this).cancel(NOTIFICATION_ID)
+        }
+    }
+
     private fun stopPlaybackAndShutdown() {
         userRequestedClose = true
-        hasEnteredForeground = false
         runCatching {
             player.playWhenReady = false
             player.stop()
             player.clearMediaItems()
         }
-        runCatching {
-            stopForeground(STOP_FOREGROUND_REMOVE)
-        }
+        detachAndCancelNotification()
         stopSelf()
     }
 
@@ -186,6 +428,8 @@ class JellyfyPlaybackService : MediaSessionService() {
         player.prepare()
         player.playWhenReady = payload.autoPlay
         dsp.attachToSession(player.audioSessionId)
+        maybeLoadArtwork(payload.items[safeStartIndex].artworkUrl)
+        refreshPersistentNotification(forceStartForeground = true)
     }
 
     private fun handleUpdateQueue(json: String) {
@@ -217,7 +461,6 @@ class JellyfyPlaybackService : MediaSessionService() {
         }
 
         if (matchNewIdx < 0) {
-            // Current track is no longer in the new queue; keep playing it and replace upcoming items
             if (activeIdx + 1 < player.mediaItemCount) {
                 player.removeMediaItems(activeIdx + 1, player.mediaItemCount)
             }
@@ -234,7 +477,6 @@ class JellyfyPlaybackService : MediaSessionService() {
         if (activeIdx > 0) {
             player.removeMediaItems(0, activeIdx)
         }
-        // Now the active track sits at index 0
         if (matchNewIdx > 0) {
             player.addMediaItems(0, newItems.subList(0, matchNewIdx))
         }
@@ -304,11 +546,10 @@ class JellyfyPlaybackService : MediaSessionService() {
                 }
                 CMD_STOP_PLAYBACK -> {
                     userRequestedClose = true
-                    hasEnteredForeground = false
                     player.playWhenReady = false
                     player.stop()
                     player.clearMediaItems()
-                    runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+                    detachAndCancelNotification()
                 }
                 CMD_CLOSE_PLAYER -> {
                     stopPlaybackAndShutdown()
@@ -321,6 +562,12 @@ class JellyfyPlaybackService : MediaSessionService() {
     companion object {
         const val NOTIFICATION_CHANNEL_ID = "jellyfy_playback_channel"
         const val NOTIFICATION_ID = 1001
+
+        const val ACTION_PREV = "com.jellyfy.android.ACTION_PREV"
+        const val ACTION_PLAY_PAUSE = "com.jellyfy.android.ACTION_PLAY_PAUSE"
+        const val ACTION_NEXT = "com.jellyfy.android.ACTION_NEXT"
+        const val ACTION_CLOSE = "com.jellyfy.android.ACTION_CLOSE"
+        const val ACTION_PROMOTE_FOREGROUND = "com.jellyfy.android.ACTION_PROMOTE_FOREGROUND"
 
         const val CMD_SET_QUEUE = "com.jellyfy.android.CMD_SET_QUEUE"
         const val CMD_UPDATE_QUEUE = "com.jellyfy.android.CMD_UPDATE_QUEUE"

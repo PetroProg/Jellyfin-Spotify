@@ -315,7 +315,7 @@ const loadSavedNormalizer = (): boolean => {
 // Helper to attach hidden <audio> elements to document.body so Chromium never treats them
 // as detached media elements eligible for BackgroundMediaSuspend after 10 minutes in Doze Mode
 function mountHiddenAudioElement(el: HTMLAudioElement, id: string) {
-  if (typeof document === 'undefined') return;
+  if (typeof document === 'undefined' || isNativeAndroidAudio()) return;
   try {
     el.id = id;
     el.style.display = 'none';
@@ -570,7 +570,7 @@ async function prewarmPausedTrack(track: Track | null | undefined) {
 }
 
 function activateSilentAnchor() {
-  if (typeof window === 'undefined') return;
+  if (typeof window === 'undefined' || isNativeAndroidAudio()) return;
 
   ensureAudioGraph();
   ensureAudioContextKeepAlive();
@@ -589,6 +589,7 @@ function activateSilentAnchor() {
 }
 
 function deactivateSilentAnchor() {
+  if (isNativeAndroidAudio()) return;
   if (audioCtx && audioCtxKeepAliveGain) {
     try {
       audioCtxKeepAliveGain.gain.cancelScheduledValues(audioCtx.currentTime);
@@ -672,7 +673,7 @@ function getTransitionBridgeUrl(): string | null {
 }
 
 function startTransitionBridge(reason: string) {
-  if (typeof document === 'undefined') return;
+  if (typeof document === 'undefined' || isNativeAndroidAudio()) return;
   if (transitionBridgeStopTimer) {
     clearTimeout(transitionBridgeStopTimer);
     transitionBridgeStopTimer = null;
@@ -715,6 +716,7 @@ function startTransitionBridge(reason: string) {
 }
 
 function stopTransitionBridge(reason: string, immediate = false) {
+  if (isNativeAndroidAudio()) return;
   if (!isTransitionBridgeActive && transitionBridgeAudio.paused && !transitionBridgeAudio.getAttribute('src')) return;
 
   const doStop = () => {
@@ -749,6 +751,7 @@ function stopTransitionBridge(reason: string, immediate = false) {
 let wakeLockSentinel: any = null;
 
 async function requestScreenWakeLock() {
+  if (isNativeAndroidAudio()) return;
   if (typeof navigator !== 'undefined' && 'wakeLock' in navigator) {
     try {
       if (!wakeLockSentinel) {
@@ -843,6 +846,7 @@ function enforceUnsolicitedPlayBlock(reason: 'freeze-guard' | 'focus-guard') {
 }
 
 async function ensureWebAudioOutputAlive(reason: string): Promise<void> {
+  if (isNativeAndroidAudio()) return;
   if (
     typeof window === 'undefined' ||
     isPageFrozen ||
@@ -1219,6 +1223,7 @@ function ensureAudioContextKeepAlive() {
 }
 
 function ensureAudioGraph() {
+  if (isNativeAndroidAudio()) return;
   if (isAudioGraphAttached && audioCtx) return;
 
   try {
@@ -1367,6 +1372,7 @@ function stopPlaybackWatchdog() {
 }
 
 function startPlaybackWatchdog() {
+  if (isNativeAndroidAudio()) return;
   if (playbackWatchdogTimer) return;
   lastWatchdogMediaTime = audio.currentTime || 0;
   lastWatchdogBufferedEnd = getBufferedEndAtCurrentTime();
@@ -1948,7 +1954,7 @@ function startPlaybackForTrack(track: Track, startTime = 0, autoPlay = true) {
 }
 
 // Proactive user-gesture unlock and background/interruption recovery
-if (typeof window !== 'undefined') {
+if (typeof window !== 'undefined' && !isNativeAndroidAudio()) {
   const unlockAudio = () => {
     const store = usePlayerStore.getState();
     const isActiveLocalPlay =
@@ -2860,6 +2866,15 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
 
   // Re-sync UI & MediaSession state when app becomes visible or unfreezes (never auto-resume onto speakers)
   if (typeof window !== 'undefined') {
+    if (isNativeAndroidAudio()) {
+      const syncNativeOnVisible = () => {
+        if (document.visibilityState === 'visible') {
+          nativeRequestStateSync();
+        }
+      };
+      document.addEventListener('visibilitychange', syncNativeOnVisible);
+      window.addEventListener('focus', syncNativeOnVisible);
+    } else {
     const reconcilePlaybackAfterForeground = (reason: string) => {
       const store = get();
       const isLocal = useSyncStore.getState().isLocalActive;
@@ -2958,6 +2973,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
     window.addEventListener('focus', handleWindowFocus);
     document.addEventListener('freeze', handlePageFreeze);
     document.addEventListener('resume', handlePageResume);
+    }
   }
 
   // MediaSession Helper

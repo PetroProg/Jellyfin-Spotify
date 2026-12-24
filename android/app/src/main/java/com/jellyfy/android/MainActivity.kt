@@ -9,6 +9,8 @@ import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
+import android.provider.Settings
 import android.view.View
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
@@ -114,6 +116,7 @@ class MainActivity : AppCompatActivity(), NativeAudioBridgeHandler {
 
         setupBackNavigation()
         setupWebView()
+        clearStaleWebCacheOnAppUpgrade()
         requestNotificationPermissionIfNeeded()
         connectMediaController()
 
@@ -222,6 +225,15 @@ class MainActivity : AppCompatActivity(), NativeAudioBridgeHandler {
                     errorOverlay.visibility = View.VISIBLE
                 }
             }
+        }
+    }
+
+    private fun clearStaleWebCacheOnAppUpgrade() {
+        val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+        val lastVer = prefs.getInt(KEY_LAST_VERSION_CODE, 0)
+        if (lastVer != BuildConfig.VERSION_CODE) {
+            runCatching { webView.clearCache(true) }
+            prefs.edit().putInt(KEY_LAST_VERSION_CODE, BuildConfig.VERSION_CODE).apply()
         }
     }
 
@@ -373,10 +385,10 @@ class MainActivity : AppCompatActivity(), NativeAudioBridgeHandler {
             }
             if (ensureForeground) {
                 runCatching {
-                    ContextCompat.startForegroundService(
-                        this,
-                        Intent(this, JellyfyPlaybackService::class.java)
-                    )
+                    val intent = Intent(this, JellyfyPlaybackService::class.java).apply {
+                        action = JellyfyPlaybackService.ACTION_PROMOTE_FOREGROUND
+                    }
+                    ContextCompat.startForegroundService(this, intent)
                 }
             }
             val c = mediaController
@@ -497,6 +509,37 @@ class MainActivity : AppCompatActivity(), NativeAudioBridgeHandler {
         }
     }
 
+    override fun onBridgeIsIgnoringBatteryOptimizations(): Boolean {
+        val pm = getSystemService(PowerManager::class.java) ?: return false
+        return pm.isIgnoringBatteryOptimizations(packageName)
+    }
+
+    @SuppressLint("BatteryLife")
+    override fun onBridgeRequestIgnoreBatteryOptimizations() {
+        runOnUiThread {
+            val currentUrl = webView.url?.let { runCatching { Uri.parse(it) }.getOrNull() }
+            if (currentUrl == null || !isAllowedServerOrigin(currentUrl)) {
+                return@runOnUiThread
+            }
+            val pm = getSystemService(PowerManager::class.java)
+            if (pm != null && pm.isIgnoringBatteryOptimizations(packageName)) {
+                return@runOnUiThread
+            }
+            val directIntent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                data = Uri.parse("package:$packageName")
+            }
+            val launched = runCatching {
+                startActivity(directIntent)
+                true
+            }.getOrDefault(false)
+            if (!launched) {
+                runCatching {
+                    startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                }
+            }
+        }
+    }
+
     // === Server URL Management ===
 
     private fun loadSavedServerUrl(): String {
@@ -569,5 +612,6 @@ class MainActivity : AppCompatActivity(), NativeAudioBridgeHandler {
     companion object {
         private const val PREFS_NAME = "jellyfy_android_prefs"
         private const val KEY_SERVER_URL = "server_url"
+        private const val KEY_LAST_VERSION_CODE = "last_version_code"
     }
 }

@@ -72,6 +72,8 @@ interface JellyfyNativeAudioInterface {
   setEqualizer(bandsJson: string, normalizerEnabled: boolean): void;
   requestStateSync(): void;
   openServerSettings?(): void;
+  isIgnoringBatteryOptimizations?(): boolean;
+  requestIgnoreBatteryOptimizations?(): void;
 }
 
 declare global {
@@ -275,6 +277,24 @@ export function nativeRequestStateSync(): void {
     window.JellyfyNativeAudio!.requestStateSync();
   } catch (err) {
     console.warn('[NativeAudio] requestStateSync failed:', err);
+  }
+}
+
+export function isNativeBatteryUnrestricted(): boolean {
+  if (!isNativeAndroidAudio()) return true;
+  try {
+    return Boolean(window.JellyfyNativeAudio?.isIgnoringBatteryOptimizations?.());
+  } catch {
+    return false;
+  }
+}
+
+export function requestNativeBatteryUnrestricted(): void {
+  if (!isNativeAndroidAudio()) return;
+  try {
+    window.JellyfyNativeAudio?.requestIgnoreBatteryOptimizations?.();
+  } catch (err) {
+    console.warn('[NativeAudio] requestIgnoreBatteryOptimizations failed:', err);
   }
 }
 
