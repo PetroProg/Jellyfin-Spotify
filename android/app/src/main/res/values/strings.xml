@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Jellyfy</string>
+    <string name="notification_close">Закрыть</string>
+    <string name="server_setup_title">Подключение к Jellyfy</string>
+    <string name="server_setup_subtitle">Укажите HTTPS-адрес вашего сервера Jellyfy (например, Tailscale Serve URL).</string>
+    <string name="server_url_hint">https://server.ts.net:10443</string>
+    <string name="server_connect">Подключиться</string>
+    <string name="error_title">Нет связи с сервером</string>
+    <string name="error_subtitle">Проверьте подключение к сети или Tailscale VPN и попробуйте снова.</string>
+    <string name="action_retry">Повторить</string>
+    <string name="action_change_server">Сменить сервер</string>
+</resources>

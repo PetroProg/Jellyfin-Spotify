@@ -57,6 +57,7 @@ import { useI18nStore } from '../store/i18nStore';
 import { useThemeStore, AppTheme } from '../store/themeStore';
 import { getDiagLogText, clearDiagLog } from '../utils/playbackDiag';
 import { usePageRefresh } from '../utils/pullRefresh';
+import { isNativeAndroidAudio } from '../utils/nativeAudioBridge';
 
 interface SettingsProps {
   onBack?: () => void;
@@ -1094,6 +1095,42 @@ export const Settings: React.FC<SettingsProps> = ({ onBack }) => {
             })}
           </div>
         </section>
+
+        {/* 0.15 Native Android Audio Engine Info (only visible inside Jellyfy Android Kotlin app) */}
+        {isNativeAndroidAudio() && (
+          <section className="bg-cat-mantle p-6 rounded-3xl border border-cat-green/35">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="flex items-center gap-3">
+                <div className="p-2.5 rounded-xl bg-cat-green/20 text-cat-green">
+                  <Radio className="w-5 h-5" />
+                </div>
+                <div>
+                  <div className="flex items-center gap-2">
+                    <h2 className="font-bold text-base text-cat-text">
+                      {t('Native Android Audio Engine', 'Нативный аудиодвижок Android')}
+                    </h2>
+                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-cat-green/20 text-cat-green">
+                      ExoPlayer • Media3
+                    </span>
+                  </div>
+                  <p className="text-xs text-cat-subtext0 mt-0.5">
+                    {t(
+                      'Foreground media service keeps playback alive on pause until you close the app.',
+                      'Фоновый сервис удерживает плеер активным даже на паузе, пока вы сами не закроете приложение.'
+                    )}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => window.JellyfyNativeAudio?.openServerSettings?.()}
+                className="px-4 py-2 rounded-xl text-xs font-bold bg-cat-surface0 hover:bg-cat-surface1 text-cat-text border border-cat-surface1/60 transition-all cursor-pointer self-start sm:self-auto"
+              >
+                {t('Change server URL', 'Сменить адрес сервера')}
+              </button>
+            </div>
+          </section>
+        )}
 
         {/* 0.2 Language Selector Block */}
         <section className="bg-cat-mantle p-6 rounded-3xl border border-cat-surface0/60">

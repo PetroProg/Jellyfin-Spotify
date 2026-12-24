@@ -1,0 +1,573 @@
+package com.jellyfy.android
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.content.ComponentName
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Color
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.view.View
+import android.webkit.CookieManager
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.Button
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.TextView
+import androidx.activity.OnBackPressedCallback
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.OptIn
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.lifecycle.lifecycleScope
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.HttpDataSource
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionToken
+import com.google.common.util.concurrent.ListenableFuture
+import com.google.common.util.concurrent.MoreExecutors
+import com.jellyfy.android.audio.JellyfyPlaybackService
+import com.jellyfy.android.bridge.JellyfyJsBridge
+import com.jellyfy.android.bridge.NativeAudioBridgeHandler
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import org.json.JSONObject
+
+@OptIn(UnstableApi::class)
+class MainActivity : AppCompatActivity(), NativeAudioBridgeHandler {
+
+    private lateinit var rootContainer: View
+    private lateinit var webView: WebView
+    private lateinit var setupOverlay: LinearLayout
+    private lateinit var errorOverlay: LinearLayout
+    private lateinit var serverUrlInput: EditText
+    private lateinit var setupErrorText: TextView
+    private lateinit var errorSubtitle: TextView
+
+    private var controllerFuture: ListenableFuture<MediaController>? = null
+    private var mediaController: MediaController? = null
+    private val pendingControllerActions = ArrayDeque<(MediaController) -> Unit>()
+
+    private var positionTickerJob: Job? = null
+    private var configuredServerUrl: String = ""
+    private var isPageReady: Boolean = false
+
+    private val notificationPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { /* Permission result handled gracefully; playback still works */ }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+
+        WindowCompat.setDecorFitsSystemWindows(window, true)
+        window.statusBarColor = Color.parseColor("#090B10")
+        window.navigationBarColor = Color.parseColor("#090B10")
+
+        setContentView(R.layout.activity_main)
+
+        rootContainer = findViewById(R.id.rootContainer)
+        webView = findViewById(R.id.webView)
+        setupOverlay = findViewById(R.id.setupOverlay)
+        errorOverlay = findViewById(R.id.errorOverlay)
+        serverUrlInput = findViewById(R.id.serverUrlInput)
+        setupErrorText = findViewById(R.id.setupErrorText)
+        errorSubtitle = findViewById(R.id.errorSubtitle)
+
+        ViewCompat.setOnApplyWindowInsetsListener(rootContainer) { v, insets ->
+            val sysBars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            v.setPadding(sysBars.left, sysBars.top, sysBars.right, sysBars.bottom)
+            insets
+        }
+
+        findViewById<Button>(R.id.connectButton).setOnClickListener {
+            handleServerSetupSubmit()
+        }
+        findViewById<Button>(R.id.retryButton).setOnClickListener {
+            errorOverlay.visibility = View.GONE
+            if (configuredServerUrl.isNotEmpty()) {
+                webView.loadUrl(configuredServerUrl)
+            } else {
+                showServerSetup()
+            }
+        }
+        findViewById<Button>(R.id.changeServerButton).setOnClickListener {
+            errorOverlay.visibility = View.GONE
+            showServerSetup()
+        }
+
+        setupBackNavigation()
+        setupWebView()
+        requestNotificationPermissionIfNeeded()
+        connectMediaController()
+
+        configuredServerUrl = loadSavedServerUrl()
+        if (configuredServerUrl.isNotEmpty()) {
+            loadConfiguredServer()
+        } else {
+            showServerSetup()
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        startPositionTicker()
+        emitStateSnapshot()
+    }
+
+    override fun onPause() {
+        super.onPause()
+        positionTickerJob?.cancel()
+        positionTickerJob = null
+    }
+
+    override fun onDestroy() {
+        positionTickerJob?.cancel()
+        controllerFuture?.let { MediaController.releaseFuture(it) }
+        controllerFuture = null
+        mediaController = null
+        webView.destroy()
+        super.onDestroy()
+    }
+
+    private fun setupBackNavigation() {
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                if (setupOverlay.visibility == View.VISIBLE && configuredServerUrl.isNotEmpty()) {
+                    setupOverlay.visibility = View.GONE
+                    return
+                }
+                if (webView.canGoBack()) {
+                    webView.goBack()
+                } else {
+                    // Minimize instead of finishing so Activity & WebView stay warm
+                    moveTaskToBack(true)
+                }
+            }
+        })
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun setupWebView() {
+        webView.setBackgroundColor(Color.parseColor("#090B10"))
+        val settings = webView.settings
+        settings.javaScriptEnabled = true
+        settings.domStorageEnabled = true
+        settings.databaseEnabled = true
+        settings.mediaPlaybackRequiresUserGesture = false
+        settings.allowFileAccess = false
+        settings.allowContentAccess = false
+        settings.cacheMode = WebSettings.LOAD_DEFAULT
+        settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+        settings.userAgentString = "${settings.userAgentString} JellyfyAndroid/${BuildConfig.VERSION_NAME}"
+
+        CookieManager.getInstance().setAcceptCookie(true)
+        CookieManager.getInstance().setAcceptThirdPartyCookies(webView, false)
+
+        webView.addJavascriptInterface(JellyfyJsBridge(this), "JellyfyNativeAudio")
+        webView.webChromeClient = WebChromeClient()
+        webView.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(
+                view: WebView?,
+                request: WebResourceRequest?
+            ): Boolean {
+                val uri = request?.url ?: return false
+                if (isAllowedServerOrigin(uri)) {
+                    return false
+                }
+                // Open external links outside the privileged WebView
+                if (uri.scheme == "https" || uri.scheme == "http") {
+                    runCatching { startActivity(Intent(Intent.ACTION_VIEW, uri)) }
+                }
+                return true
+            }
+
+            override fun onPageFinished(view: WebView?, url: String?) {
+                super.onPageFinished(view, url)
+                isPageReady = true
+                errorOverlay.visibility = View.GONE
+                emitStateSnapshot()
+            }
+
+            override fun onReceivedError(
+                view: WebView?,
+                request: WebResourceRequest?,
+                error: WebResourceError?
+            ) {
+                super.onReceivedError(view, request, error)
+                if (request?.isForMainFrame == true) {
+                    isPageReady = false
+                    val desc = error?.description?.toString().orEmpty()
+                    errorSubtitle.text = if (desc.isNotBlank()) {
+                        "${getString(R.string.error_subtitle)}\n($desc)"
+                    } else {
+                        getString(R.string.error_subtitle)
+                    }
+                    errorOverlay.visibility = View.VISIBLE
+                }
+            }
+        }
+    }
+
+    private fun requestNotificationPermissionIfNeeded() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+    }
+
+    private fun connectMediaController() {
+        val sessionToken = SessionToken(
+            this,
+            ComponentName(this, JellyfyPlaybackService::class.java)
+        )
+        val future = MediaController.Builder(this, sessionToken).buildAsync()
+        controllerFuture = future
+        future.addListener({
+            val controller = runCatching { future.get() }.getOrNull() ?: return@addListener
+            mediaController = controller
+            controller.addListener(playerListener)
+
+            while (pendingControllerActions.isNotEmpty()) {
+                val action = pendingControllerActions.removeFirst()
+                runCatching { action(controller) }
+            }
+            emitStateSnapshot()
+        }, MoreExecutors.directExecutor())
+    }
+
+    private val playerListener = object : Player.Listener {
+        override fun onIsPlayingChanged(isPlaying: Boolean) {
+            emitStateSnapshot()
+        }
+
+        override fun onPlaybackStateChanged(playbackState: Int) {
+            emitStateSnapshot()
+            val c = mediaController ?: return
+            if (playbackState == Player.STATE_ENDED && c.repeatMode == Player.REPEAT_MODE_OFF) {
+                emitJsEvent(JSONObject().apply {
+                    put("type", "queueEnded")
+                })
+            }
+        }
+
+        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            val c = mediaController ?: return
+            val trackId = mediaItem?.mediaId?.toLongOrNull() ?: return
+            val durationSec = resolveDurationSec(c)
+            emitJsEvent(JSONObject().apply {
+                put("type", "trackChanged")
+                put("currentIndex", c.currentMediaItemIndex)
+                put("trackId", trackId)
+                put("duration", durationSec)
+                put("isPlaying", c.playWhenReady)
+            })
+            emitStateSnapshot()
+        }
+
+        override fun onRepeatModeChanged(repeatMode: Int) {
+            emitStateSnapshot()
+        }
+
+        override fun onPlayerError(error: PlaybackException) {
+            val c = mediaController
+            val trackId = c?.currentMediaItem?.mediaId?.toLongOrNull() ?: 0L
+            val httpStatus = (error.cause as? HttpDataSource.InvalidResponseCodeException)?.responseCode
+            emitJsEvent(JSONObject().apply {
+                put("type", "error")
+                put("trackId", trackId)
+                put("message", error.message ?: "Playback error")
+                if (httpStatus != null) {
+                    put("httpStatus", httpStatus)
+                }
+            })
+            emitStateSnapshot()
+        }
+    }
+
+    private fun startPositionTicker() {
+        positionTickerJob?.cancel()
+        positionTickerJob = lifecycleScope.launch {
+            while (isActive) {
+                val c = mediaController
+                if (c != null && c.mediaItemCount > 0 && (c.isPlaying || c.playbackState == Player.STATE_BUFFERING)) {
+                    emitStateSnapshot()
+                }
+                delay(500L)
+            }
+        }
+    }
+
+    private fun resolveDurationSec(c: MediaController): Double {
+        val durMs = c.duration
+        if (durMs != C.TIME_UNSET && durMs > 0) {
+            return durMs / 1000.0
+        }
+        val extraMs = c.currentMediaItem?.mediaMetadata?.extras?.getLong("jellyfy_duration_ms", 0L) ?: 0L
+        return if (extraMs > 0) extraMs / 1000.0 else 0.0
+    }
+
+    private fun emitStateSnapshot() {
+        val c = mediaController ?: return
+        val hasMedia = c.mediaItemCount > 0 && c.currentMediaItem != null
+        val trackId = c.currentMediaItem?.mediaId?.toLongOrNull() ?: 0L
+        val repeatStr = when (c.repeatMode) {
+            Player.REPEAT_MODE_ONE -> "one"
+            Player.REPEAT_MODE_ALL -> "all"
+            else -> "off"
+        }
+        val payload = JSONObject().apply {
+            put("type", "state")
+            put("hasMedia", hasMedia)
+            put("isPlaying", c.isPlaying || (c.playWhenReady && c.playbackState == Player.STATE_BUFFERING))
+            put("isBuffering", c.playbackState == Player.STATE_BUFFERING)
+            put("currentTime", (c.currentPosition.coerceAtLeast(0L)) / 1000.0)
+            put("duration", resolveDurationSec(c))
+            put("bufferedEnd", (c.bufferedPosition.coerceAtLeast(0L)) / 1000.0)
+            put("currentIndex", c.currentMediaItemIndex.coerceAtLeast(0))
+            put("trackId", trackId)
+            put("repeatMode", repeatStr)
+        }
+        emitJsEvent(payload)
+    }
+
+    private fun emitJsEvent(payload: JSONObject) {
+        if (!isPageReady) return
+        val escaped = JSONObject.quote(payload.toString())
+        runOnUiThread {
+            if (!isDestroyed) {
+                webView.evaluateJavascript(
+                    "window.__jellyfyNativeEvent && window.__jellyfyNativeEvent($escaped);",
+                    null
+                )
+            }
+        }
+    }
+
+    private fun withTrustedController(ensureForeground: Boolean = false, block: (MediaController) -> Unit) {
+        runOnUiThread {
+            val currentUrl = webView.url?.let { runCatching { Uri.parse(it) }.getOrNull() }
+            if (currentUrl == null || !isAllowedServerOrigin(currentUrl)) {
+                return@runOnUiThread
+            }
+            if (ensureForeground) {
+                runCatching {
+                    ContextCompat.startForegroundService(
+                        this,
+                        Intent(this, JellyfyPlaybackService::class.java)
+                    )
+                }
+            }
+            val c = mediaController
+            if (c != null) {
+                block(c)
+            } else {
+                pendingControllerActions.addLast(block)
+            }
+        }
+    }
+
+    // === NativeAudioBridgeHandler implementations ===
+
+    override fun onBridgeSetQueue(payloadJson: String) {
+        val autoPlay = runCatching { JSONObject(payloadJson).optBoolean("autoPlay", true) }.getOrDefault(true)
+        withTrustedController(ensureForeground = autoPlay) { c ->
+            val args = Bundle().apply {
+                putString(JellyfyPlaybackService.ARG_JSON, payloadJson)
+            }
+            c.sendCustomCommand(SessionCommand(JellyfyPlaybackService.CMD_SET_QUEUE, Bundle.EMPTY), args)
+        }
+    }
+
+    override fun onBridgeUpdateQueue(payloadJson: String) {
+        withTrustedController { c ->
+            val args = Bundle().apply {
+                putString(JellyfyPlaybackService.ARG_JSON, payloadJson)
+            }
+            c.sendCustomCommand(SessionCommand(JellyfyPlaybackService.CMD_UPDATE_QUEUE, Bundle.EMPTY), args)
+        }
+    }
+
+    override fun onBridgePlay() {
+        withTrustedController(ensureForeground = true) { c ->
+            c.play()
+        }
+    }
+
+    override fun onBridgePause() {
+        withTrustedController { c ->
+            c.pause()
+        }
+    }
+
+    override fun onBridgeStop() {
+        withTrustedController { c ->
+            c.sendCustomCommand(SessionCommand(JellyfyPlaybackService.CMD_STOP_PLAYBACK, Bundle.EMPTY), Bundle.EMPTY)
+        }
+    }
+
+    override fun onBridgeSeekTo(positionMs: Long) {
+        withTrustedController { c ->
+            c.seekTo(positionMs.coerceAtLeast(0L))
+            emitStateSnapshot()
+        }
+    }
+
+    override fun onBridgeNext() {
+        withTrustedController(ensureForeground = true) { c ->
+            if (c.hasNextMediaItem()) {
+                c.seekToNextMediaItem()
+                c.play()
+            }
+        }
+    }
+
+    override fun onBridgePrev() {
+        withTrustedController(ensureForeground = true) { c ->
+            if (c.currentPosition > 3_000L) {
+                c.seekTo(0L)
+            } else if (c.hasPreviousMediaItem()) {
+                c.seekToPreviousMediaItem()
+                c.play()
+            } else {
+                c.seekTo(0L)
+            }
+        }
+    }
+
+    override fun onBridgeSetRepeatMode(mode: String) {
+        withTrustedController { c ->
+            c.repeatMode = when (mode) {
+                "one" -> Player.REPEAT_MODE_ONE
+                "all" -> Player.REPEAT_MODE_ALL
+                else -> Player.REPEAT_MODE_OFF
+            }
+        }
+    }
+
+    override fun onBridgeSetVolume(volume: Float) {
+        withTrustedController { c ->
+            c.volume = volume.coerceIn(0f, 1f)
+        }
+    }
+
+    override fun onBridgeSetEqualizer(bandsJson: String, normalizerEnabled: Boolean) {
+        withTrustedController { c ->
+            val args = Bundle().apply {
+                putString(JellyfyPlaybackService.ARG_BANDS_JSON, bandsJson)
+                putBoolean(JellyfyPlaybackService.ARG_NORMALIZER, normalizerEnabled)
+            }
+            c.sendCustomCommand(SessionCommand(JellyfyPlaybackService.CMD_SET_EQUALIZER, Bundle.EMPTY), args)
+        }
+    }
+
+    override fun onBridgeRequestStateSync() {
+        withTrustedController {
+            emitStateSnapshot()
+        }
+    }
+
+    override fun onBridgeOpenServerSettings() {
+        runOnUiThread {
+            val currentUrl = webView.url?.let { runCatching { Uri.parse(it) }.getOrNull() }
+            if (currentUrl != null && isAllowedServerOrigin(currentUrl)) {
+                showServerSetup()
+            }
+        }
+    }
+
+    // === Server URL Management ===
+
+    private fun loadSavedServerUrl(): String {
+        val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+        val saved = prefs.getString(KEY_SERVER_URL, "").orEmpty().trim().trimEnd('/')
+        if (saved.isNotEmpty() && isValidServerUrl(saved)) {
+            return saved
+        }
+        val builtIn = BuildConfig.DEFAULT_SERVER_URL.trim().trimEnd('/')
+        if (builtIn.isNotEmpty() && isValidServerUrl(builtIn)) {
+            return builtIn
+        }
+        return ""
+    }
+
+    private fun showServerSetup() {
+        serverUrlInput.setText(configuredServerUrl)
+        setupErrorText.visibility = View.GONE
+        setupOverlay.visibility = View.VISIBLE
+    }
+
+    private fun handleServerSetupSubmit() {
+        val raw = serverUrlInput.text?.toString().orEmpty().trim().trimEnd('/')
+        if (!isValidServerUrl(raw)) {
+            setupErrorText.text = "Укажите корректный HTTPS-адрес (например, https://server.ts.net:10443)"
+            setupErrorText.visibility = View.VISIBLE
+            return
+        }
+        setupErrorText.visibility = View.GONE
+        configuredServerUrl = raw
+        getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+            .edit()
+            .putString(KEY_SERVER_URL, raw)
+            .apply()
+        setupOverlay.visibility = View.GONE
+        loadConfiguredServer()
+    }
+
+    private fun loadConfiguredServer() {
+        errorOverlay.visibility = View.GONE
+        isPageReady = false
+        webView.loadUrl(configuredServerUrl)
+    }
+
+    private fun isValidServerUrl(url: String): Boolean {
+        val uri = runCatching { Uri.parse(url) }.getOrNull() ?: return false
+        val scheme = uri.scheme?.lowercase() ?: return false
+        val host = uri.host?.lowercase() ?: return false
+        return scheme == "https" && host.isNotBlank() && !host.contains(" ")
+    }
+
+    private fun isAllowedServerOrigin(uri: Uri): Boolean {
+        if (configuredServerUrl.isEmpty()) return false
+        val serverUri = runCatching { Uri.parse(configuredServerUrl) }.getOrNull() ?: return false
+        val uriPort = if (uri.port > 0) uri.port else defaultPortForScheme(uri.scheme)
+        val serverPort = if (serverUri.port > 0) serverUri.port else defaultPortForScheme(serverUri.scheme)
+        return uri.scheme.equals(serverUri.scheme, ignoreCase = true) &&
+            uri.host.equals(serverUri.host, ignoreCase = true) &&
+            uriPort == serverPort
+    }
+
+    private fun defaultPortForScheme(scheme: String?): Int {
+        return when (scheme?.lowercase()) {
+            "https" -> 443
+            "http" -> 80
+            else -> -1
+        }
+    }
+
+    companion object {
+        private const val PREFS_NAME = "jellyfy_android_prefs"
+        private const val KEY_SERVER_URL = "server_url"
+    }
+}

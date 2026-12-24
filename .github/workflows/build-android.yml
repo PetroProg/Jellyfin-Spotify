@@ -1,0 +1,52 @@
+name: Build Jellyfy Android APK
+
+on:
+  push:
+    paths:
+      - 'android/**'
+      - '.github/workflows/build-android.yml'
+  workflow_dispatch:
+    inputs:
+      server_url:
+        description: 'Optional pre-filled HTTPS server URL baked into BuildConfig (leave blank for in-app setup)'
+        required: false
+        default: ''
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Build Debug & Release APKs
+        working-directory: android
+        env:
+          JELLYFY_SERVER_URL: ${{ github.event.inputs.server_url || '' }}
+        run: ./gradlew assembleDebug assembleRelease --no-daemon
+
+      - name: Upload Debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: jellyfy-android-debug-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 14
+
+      - name: Upload Release APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: jellyfy-android-release-apk
+          path: android/app/build/outputs/apk/release/app-release.apk
+          retention-days: 14

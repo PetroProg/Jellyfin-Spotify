@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.Jellyfy" parent="Theme.Material3.Dark.NoActionBar">
+        <item name="android:windowBackground">@color/jellyfy_bg</item>
+        <item name="android:statusBarColor">@color/jellyfy_bg</item>
+        <item name="android:navigationBarColor">@color/jellyfy_bg</item>
+        <item name="colorPrimary">@color/jellyfy_accent</item>
+        <item name="colorSurface">@color/jellyfy_surface</item>
+    </style>
+</resources>

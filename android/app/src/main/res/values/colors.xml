@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="jellyfy_bg">#090B10</color>
+    <color name="jellyfy_surface">#141824</color>
+    <color name="jellyfy_accent">#35C769</color>
+    <color name="jellyfy_text">#F3F5FA</color>
+    <color name="jellyfy_text_muted">#9AA3B8</color>
+</resources>

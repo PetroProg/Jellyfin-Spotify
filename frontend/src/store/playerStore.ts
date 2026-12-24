@@ -46,6 +46,36 @@ import {
   onPlaybackPausedOrStopped,
   onTrackEndedOrRepeated,
 } from '../utils/listeningTracker';
+import {
+  isNativeAndroidAudio,
+  nativeNext,
+  nativePause,
+  nativePlay,
+  nativePrev,
+  nativeRequestStateSync,
+  nativeSeekTo,
+  nativeSetEqualizer,
+  nativeSetQueue,
+  nativeSetRepeatMode,
+  nativeSetVolume,
+  nativeStop,
+  nativeUpdateQueue,
+  registerNativeAudioListener,
+} from '../utils/nativeAudioBridge';
+
+let nativeHasMedia = false;
+
+function syncNativeQueueNow() {
+  if (!isNativeAndroidAudio()) return;
+  const s = usePlayerStore.getState();
+  if (!s.queue || s.queue.length === 0) return;
+  nativeUpdateQueue({
+    queue: s.queue,
+    currentIndex: s.currentIndex,
+    currentTrackId: s.currentTrack?.id ?? null,
+    qualityPref: s.streamQualityPref,
+  });
+}
 
 initPlaybackDiagnostics();
 
@@ -382,6 +412,7 @@ function abortPrepareServerRequest() {
 }
 
 function schedulePrewarmQueueBlobUrls(q: Track[], startIdx: number, count: number) {
+  if (isNativeAndroidAudio()) return;
   if (prewarmQueueBlobTimeout) {
     clearTimeout(prewarmQueueBlobTimeout);
     prewarmQueueBlobTimeout = null;
@@ -1288,6 +1319,7 @@ function ensureAudioGraph() {
 }
 
 function checkAndInitAudioGraph() {
+  if (isNativeAndroidAudio()) return;
   ensureAudioGraph();
 }
 
@@ -1476,6 +1508,40 @@ function startPlaybackForTrack(track: Track, startTime = 0, autoPlay = true) {
   pendingRecoveryTime = 0;
   setCurrentlyPlayingTrackId(track.id);
   markTrackTransitionStart();
+
+  // Native Android ExoPlayer / Media3 Foreground Service path:
+  // Handles all audio playback, gapless queue transitions, AudioFocus, Bluetooth, and persistent pause natively.
+  if (isNativeAndroidAudio() && (track.id > 0 || Boolean(track.streamUrl))) {
+    const s = usePlayerStore.getState();
+    const effectiveQueue = s.queue && s.queue.length > 0 ? s.queue : [track];
+    let targetIdx = s.currentIndex;
+    if (
+      targetIdx < 0 ||
+      targetIdx >= effectiveQueue.length ||
+      effectiveQueue[targetIdx]?.id !== track.id
+    ) {
+      const found = effectiveQueue.findIndex((t) => t.id === track.id);
+      targetIdx = found >= 0 ? found : 0;
+    }
+    const resolvedQuality = nativeSetQueue({
+      queue: effectiveQueue,
+      startIndex: targetIdx,
+      startPositionSec: startTime || 0,
+      autoPlay,
+      repeatMode: s.repeat,
+      volume: s.volume,
+      qualityPref: s.streamQualityPref,
+    });
+    nativeSetEqualizer(s.eqBands, s.isNormalizerEnabled);
+    nativeHasMedia = true;
+    usePlayerStore.setState({
+      activeStreamQuality: track.streamUrl ? null : resolvedQuality,
+      isBuffering: autoPlay,
+      bufferedEnd: 0,
+    });
+    markTrackTransitionEnd();
+    return;
+  }
 
   // Ensure WebAudio C++-thread keep-alive is running BEFORE aborting/mutating audio.src
   // so Chromium keeps the renderer audible and at high importance during track handover.
@@ -1908,6 +1974,7 @@ if (typeof window !== 'undefined') {
 
 // MediaSession position sync helper
 const updateMediaPositionState = (cur?: number, dur?: number) => {
+  if (isNativeAndroidAudio()) return;
   if ('mediaSession' in navigator && 'setPositionState' in navigator.mediaSession) {
     const c = cur ?? audio.currentTime;
     const d = dur ?? usePlayerStore.getState().duration;
@@ -2895,6 +2962,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
 
   // MediaSession Helper
   const updateMediaSession = (track: Track) => {
+    if (isNativeAndroidAudio()) return;
     if ('mediaSession' in navigator) {
       navigator.mediaSession.metadata = new MediaMetadata({
         title: track.title,
@@ -3115,6 +3183,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
   };
 
   const scheduleNextTrackPrefetch = () => {
+    if (isNativeAndroidAudio()) return;
     if (prefetchTimeout) {
       clearTimeout(prefetchTimeout);
       prefetchTimeout = null;
@@ -3151,6 +3220,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
             }));
           if (newTracks.length > 0) {
             set((state) => ({ queue: [...state.queue, ...newTracks] }));
+            syncNativeQueueNow();
             scheduleNextTrackPrefetch();
           }
         }
@@ -3162,7 +3232,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
   };
 
   const savedSession = typeof window !== 'undefined' ? loadSavedPlayerSession() : null;
-  if (savedSession?.currentTrack) {
+  if (savedSession?.currentTrack && !isNativeAndroidAudio()) {
     const restoredTrack = savedSession.currentTrack;
     const restoredTime = Math.max(0, Number(savedSession.currentTime) || 0);
     setTimeout(async () => {
@@ -3258,6 +3328,12 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
       }).catch(() => {});
 
       const { currentTrack, isPlaying, currentTime } = get();
+      if (isNativeAndroidAudio()) {
+        if (currentTrack && currentTrack.id > 0) {
+          startPlaybackForTrack(currentTrack, currentTime, isPlaying);
+        }
+        return;
+      }
       if (
         currentTrack &&
         currentTrack.id > 0 &&
@@ -3292,6 +3368,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
             queue: [...queue, ...addedTracks],
             originalQueue: newTracks,
           });
+          syncNativeQueueNow();
         }
       } else {
         const newIdx = currentTrack ? newTracks.findIndex((t) => t.id === currentTrack.id) : 0;
@@ -3300,6 +3377,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
           originalQueue: newTracks,
           currentIndex: newIdx >= 0 ? newIdx : get().currentIndex,
         });
+        syncNativeQueueNow();
       }
     },
 
@@ -3461,6 +3539,11 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
       onPlaybackPausedOrStopped();
       clearInterruptionRetries();
       stopPlaybackWatchdog();
+      if (isNativeAndroidAudio()) {
+        nativeStop();
+        nativeHasMedia = false;
+        return;
+      }
       try {
         audio.pause();
       } catch (_) {}
@@ -3557,13 +3640,16 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
       const isLocal = useSyncStore.getState().isLocalActive;
       if (!isLocal) {
         useSyncStore.getState().sendRemoteCommand('pause');
+      } else if (isNativeAndroidAudio()) {
+        onPlaybackPausedOrStopped();
+        nativePause();
       } else {
         audio.pause();
         deactivateSilentAnchor();
         prewarmPausedTrack(get().currentTrack).catch(() => {});
       }
       set({ isPlaying: false });
-      if ('mediaSession' in navigator) {
+      if (!isNativeAndroidAudio() && 'mediaSession' in navigator) {
         navigator.mediaSession.playbackState = 'paused';
       }
       updateMediaPositionState();
@@ -3587,10 +3673,21 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
       if (!isLocal) {
         useSyncStore.getState().sendRemoteCommand('play');
         set({ isPlaying: true });
-        if ('mediaSession' in navigator) {
+        if (!isNativeAndroidAudio() && 'mediaSession' in navigator) {
           navigator.mediaSession.playbackState = 'playing';
         }
         updateMediaPositionState();
+        return;
+      }
+
+      if (isNativeAndroidAudio()) {
+        set({ isPlaying: true });
+        if (nativeHasMedia) {
+          nativePlay();
+        } else {
+          startPlaybackForTrack(currentTrack, get().currentTime || 0, true);
+        }
+        useSyncStore.getState().sendPlaybackState({ isPlaying: true });
         return;
       }
 
@@ -3664,6 +3761,10 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
 
       // 1. Fast instant track change without network blocking!
       if (nextIndex < queue.length) {
+        if (isNativeAndroidAudio() && nativeHasMedia && queue[nextIndex]?.id > 0) {
+          nativeNext();
+          return;
+        }
         playTrack(queue[nextIndex], queue, nextIndex, currentPlaylistId);
         return;
       }
@@ -3744,6 +3845,11 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
       const { queue, currentIndex, playTrack } = get();
       if (queue.length === 0) return;
 
+      if (isNativeAndroidAudio() && nativeHasMedia) {
+        nativePrev();
+        return;
+      }
+
       if (audio.currentTime > 3) {
         audio.currentTime = 0;
         set({ currentTime: 0 });
@@ -3763,6 +3869,10 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
       const isLocal = useSyncStore.getState().isLocalActive;
       if (!isLocal) {
         useSyncStore.getState().sendRemoteCommand('seek', seconds);
+      } else if (isNativeAndroidAudio()) {
+        if (nativeHasMedia) {
+          nativeSeekTo(seconds);
+        }
       } else {
         if (audio.error !== null || audio.networkState === HTMLMediaElement.NETWORK_NO_SOURCE) {
           recoverAudioStream(seconds, get().isPlaying);
@@ -3799,6 +3909,12 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
 
     setVolume: (val: number) => {
       const clamped = Math.max(0, Math.min(1, val));
+      if (isNativeAndroidAudio()) {
+        nativeSetVolume(clamped);
+        localStorage.setItem(STORAGE_KEY_VOLUME, clamped.toString());
+        set({ volume: clamped });
+        return;
+      }
       if (!isFadingIn && !isFadingOut) {
         audio.volume = Math.max(0, Math.min(1, clamped * MASTER_HEADROOM));
       }
@@ -3836,6 +3952,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
       }
 
       localStorage.setItem(STORAGE_KEY_SHUFFLE, String(nextShuffle));
+      syncNativeQueueNow();
 
       if (useSyncStore.getState().isLocalActive) {
         useSyncStore.getState().sendPlaybackState({ shuffle: nextShuffle });
@@ -3854,6 +3971,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
       const nextIdx = (modes.indexOf(current) + 1) % modes.length;
       const nextMode = modes[nextIdx];
       set({ repeat: nextMode });
+      nativeSetRepeatMode(nextMode);
 
       if (useSyncStore.getState().isLocalActive) {
         useSyncStore.getState().sendPlaybackState({ repeat: nextMode });
@@ -3888,6 +4006,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
         originalQueue: newOrig,
         userQueuedCount: (userQueuedCount || 0) + 1
       });
+      syncNativeQueueNow();
 
       toast.success(tr(`"${track.title}" will play next`, `«${track.title}» будет играть следующим`));
 
@@ -3915,6 +4034,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
       }
 
       set({ queue: newQueue, currentIndex: newIdx });
+      syncNativeQueueNow();
       try {
         useSyncStore.getState().sendPlaybackState({ queue: newQueue });
       } catch (_) {}
@@ -3925,6 +4045,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
       if (currentIndex < 0 || currentIndex >= queue.length) return;
       const newQueue = queue.slice(0, currentIndex + 1);
       set({ queue: newQueue, userQueuedCount: 0 });
+      syncNativeQueueNow();
       try {
         useSyncStore.getState().sendPlaybackState({ queue: newQueue });
       } catch (_) {}
@@ -3948,6 +4069,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
       }
 
       set({ queue: updated, currentIndex: newIdx, userQueuedCount: newQueuedCount });
+      syncNativeQueueNow();
       try {
         useSyncStore.getState().sendPlaybackState({ queue: updated });
       } catch (_) {}
@@ -4196,10 +4318,14 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
     },
 
     setEqGain: (bandIndex: number, gain: number) => {
-      ensureAudioGraph();
       const bands = [...get().eqBands];
       bands[bandIndex] = gain;
-      updateFilterGains(bands);
+      if (isNativeAndroidAudio()) {
+        nativeSetEqualizer(bands, get().isNormalizerEnabled);
+      } else {
+        ensureAudioGraph();
+        updateFilterGains(bands);
+      }
       try { localStorage.setItem(STORAGE_KEY_EQ_BANDS, JSON.stringify(bands)); } catch (_) {}
       set({ eqBands: bands, eqPreset: 'custom' });
       apiRequest('/user/settings', {
@@ -4212,9 +4338,13 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
       const preset = EQ_PRESETS[presetId];
       if (!preset) return;
 
-      ensureAudioGraph();
       const bands = [...preset.bands];
-      updateFilterGains(bands);
+      if (isNativeAndroidAudio()) {
+        nativeSetEqualizer(bands, get().isNormalizerEnabled);
+      } else {
+        ensureAudioGraph();
+        updateFilterGains(bands);
+      }
       try {
         localStorage.setItem(STORAGE_KEY_EQ_BANDS, JSON.stringify(bands));
         localStorage.setItem(STORAGE_KEY_EQ_PRESET, presetId);
@@ -4227,10 +4357,14 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
     },
 
     toggleNormalizer: () => {
-      ensureAudioGraph();
       const current = get().isNormalizerEnabled;
       const next = !current;
-      updateNormalizer(next);
+      if (isNativeAndroidAudio()) {
+        nativeSetEqualizer(get().eqBands, next);
+      } else {
+        ensureAudioGraph();
+        updateNormalizer(next);
+      }
       try { localStorage.setItem(STORAGE_KEY_NORMALIZER, String(next)); } catch (_) {}
       set({ isNormalizerEnabled: next });
       apiRequest('/user/settings', {
@@ -4300,9 +4434,14 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
 
       if (Object.keys(updates).length > 0) {
         set(updates);
-        // Only update live WebAudio nodes if the graph was already initialized inside a user gesture.
-        // Never create AudioContext on initial page load before a user gesture, or Chrome will lock <audio> to a suspended context!
-        if (isAudioGraphAttached && audioCtx) {
+        if (isNativeAndroidAudio()) {
+          nativeSetEqualizer(
+            updates.eqBands || get().eqBands,
+            updates.isNormalizerEnabled !== undefined
+              ? updates.isNormalizerEnabled
+              : get().isNormalizerEnabled
+          );
+        } else if (isAudioGraphAttached && audioCtx) {
           if (updates.eqBands) {
             updateFilterGains(updates.eqBands);
           }
@@ -4367,6 +4506,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
           queue: updatedQueue,
           originalQueue: updatedOrigQueue,
         });
+        syncNativeQueueNow();
       }
 
       // If the user liked this track while it was still downloading on the server (or it's already in likedTrackIds),
@@ -4430,6 +4570,10 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
           lastStudioReloadTrackId = t.id;
           lastStudioReloadAt = Date.now();
         }
+        if (isNativeAndroidAudio()) {
+          startPlaybackForTrack(t, targetTime, isPlaying);
+          return;
+        }
         if (!isPlaying || audio.paused) {
           setInternalSrcChange(true);
           try {
@@ -4459,7 +4603,133 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
 
 // Global network change listeners for automatic stream recovery & offline resilience
 if (typeof window !== 'undefined') {
+  if (isNativeAndroidAudio()) {
+    let lastNativeTrackId: number | null = null;
+    registerNativeAudioListener((event) => {
+      const state = usePlayerStore.getState();
+      if (event.type === 'state') {
+        nativeHasMedia = Boolean(event.hasMedia);
+        if (!event.hasMedia) {
+          return;
+        }
+        const updates: Partial<PlayerState> = {
+          isPlaying: Boolean(event.isPlaying),
+          isBuffering: Boolean(event.isBuffering),
+          currentTime: Number.isFinite(event.currentTime) ? Math.max(0, event.currentTime) : state.currentTime,
+          bufferedEnd: Number.isFinite(event.bufferedEnd) ? Math.max(0, event.bufferedEnd) : state.bufferedEnd,
+        };
+        if (Number.isFinite(event.duration) && event.duration > 0) {
+          updates.duration = event.duration;
+        }
+        if (event.repeatMode && event.repeatMode !== state.repeat) {
+          updates.repeat = event.repeatMode;
+        }
+        if (event.trackId && state.currentTrack?.id !== event.trackId) {
+          const idx =
+            event.currentIndex >= 0 &&
+            event.currentIndex < state.queue.length &&
+            state.queue[event.currentIndex]?.id === event.trackId
+              ? event.currentIndex
+              : state.queue.findIndex((t) => t.id === event.trackId);
+          if (idx >= 0) {
+            updates.currentIndex = idx;
+            updates.currentTrack = state.queue[idx];
+            if (!updates.duration && state.queue[idx].duration_ms) {
+              updates.duration = state.queue[idx].duration_ms! / 1000;
+            }
+          }
+        }
+        usePlayerStore.setState(updates);
+
+        if (event.isPlaying) {
+          onPlaybackTimeUpdate(updates.currentTime ?? state.currentTime, updates.duration ?? state.duration, true);
+        } else if (state.isPlaying && !event.isPlaying) {
+          onPlaybackPausedOrStopped();
+        }
+        savePlayerSessionState(usePlayerStore.getState(), state.isPlaying !== event.isPlaying);
+        if (state.isPlaying !== event.isPlaying) {
+          useSyncStore.getState().sendPlaybackState({
+            isPlaying: Boolean(event.isPlaying),
+            currentTime: updates.currentTime ?? state.currentTime,
+          });
+        }
+      } else if (event.type === 'trackChanged') {
+        nativeHasMedia = true;
+        if (lastNativeTrackId !== null && lastNativeTrackId !== event.trackId) {
+          onTrackEndedOrRepeated(false);
+        }
+        lastNativeTrackId = event.trackId;
+        const idx =
+          event.currentIndex >= 0 &&
+          event.currentIndex < state.queue.length &&
+          state.queue[event.currentIndex]?.id === event.trackId
+            ? event.currentIndex
+            : state.queue.findIndex((t) => t.id === event.trackId);
+
+        if (idx >= 0) {
+          const nextTrack = state.queue[idx];
+          const nextDur =
+            Number.isFinite(event.duration) && event.duration > 0
+              ? event.duration
+              : nextTrack.duration_ms
+                ? nextTrack.duration_ms / 1000
+                : 0;
+          usePlayerStore.setState({
+            currentTrack: nextTrack,
+            currentIndex: idx,
+            currentTime: 0,
+            duration: nextDur,
+            isPlaying: Boolean(event.isPlaying),
+          });
+          onTrackPlaybackStart(nextTrack);
+          savePlayerSessionState(usePlayerStore.getState(), true);
+          useSyncStore.getState().sendPlaybackState({
+            currentTime: 0,
+            duration: nextDur,
+            isPlaying: Boolean(event.isPlaying),
+          });
+          // If an external (not-yet-downloaded) track was reached in the queue, trigger instant-play resolution
+          if (nextTrack.id <= 0 && !nextTrack.streamUrl) {
+            startPlaybackForTrack(nextTrack, 0, true);
+          }
+        }
+      } else if (event.type === 'queueEnded') {
+        onTrackEndedOrRepeated(false);
+        if (state.smartShuffle || state.repeat === 'all') {
+          state.nextTrack();
+        } else {
+          usePlayerStore.setState({ isPlaying: false, isBuffering: false });
+          savePlayerSessionState(usePlayerStore.getState(), true);
+          useSyncStore.getState().sendPlaybackState({ isPlaying: false });
+        }
+      } else if (event.type === 'error') {
+        diag(`[native-audio] error on track #${event.trackId}: ${event.message} (http=${event.httpStatus ?? 'n/a'})`, true);
+        if (event.httpStatus === 404 && event.trackId > 0) {
+          skipUnavailableTrack(
+            state.currentTrack || { id: event.trackId, title: '', artist: '', duration_ms: 0 },
+            'native 404'
+          );
+        } else {
+          reportStreamStall();
+          usePlayerStore.setState({ isBuffering: false });
+        }
+      }
+    });
+
+    // Request immediate state sync on startup (in case ExoPlayer service is already running/paused in background)
+    setTimeout(() => {
+      const s = usePlayerStore.getState();
+      nativeSetEqualizer(s.eqBands, s.isNormalizerEnabled);
+      nativeSetVolume(s.volume);
+      nativeRequestStateSync();
+    }, 50);
+  }
+
   window.addEventListener('online', () => {
+    if (isNativeAndroidAudio()) {
+      resetStreamStalls();
+      return;
+    }
     console.log('[Player] Network connection restored (online event)');
     resetStreamStalls();
     const state = usePlayerStore.getState();
@@ -4484,6 +4754,7 @@ if (typeof window !== 'undefined') {
   });
 
   window.addEventListener('offline', () => {
+    if (isNativeAndroidAudio()) return;
     console.warn('[Player] Network connection lost (offline event)');
     const state = usePlayerStore.getState();
     if (state.currentTrack && !audio.src.startsWith('blob:')) {
