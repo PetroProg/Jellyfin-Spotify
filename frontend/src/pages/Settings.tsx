@@ -913,198 +913,58 @@ export const Settings: React.FC<SettingsProps> = ({ onBack }) => {
 
       <div className="space-y-6">
         {/* 0. Appearance / Theme Switcher (Liquid Glass vs Catppuccin Mocha) */}
-        <section className="bg-cat-mantle p-6 rounded-3xl border border-cat-surface0/60">
-          <div className="flex items-center gap-3 mb-4">
-            <div className="p-2.5 rounded-xl bg-cat-mauve/20 text-cat-mauve">
-              <Palette className="w-5 h-5" />
-            </div>
-            <div>
-              <h2 className="font-bold text-base text-cat-text">
-                {t('Appearance & Theme', 'Оформление и тема')}
-              </h2>
-              <p className="text-xs text-cat-subtext0">
-                {t(
-                  'Switch between the new Liquid Glass design and classic Catppuccin Mocha',
-                  'Переключайтесь между новым дизайном Liquid Glass и классическим Catppuccin Mocha'
-                )}
-              </p>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            {(
-              [
-                {
-                  id: 'liquid-glass' as AppTheme,
-                  title: 'Liquid Glass',
-                  badge: t('New', 'Новая'),
-                  desc: t(
-                    'Blurred glass over cover art, floating panels & glowing controls',
-                    'Матовое стекло поверх обложки, парящие панели и мягкое свечение'
-                  ),
-                },
-                {
-                  id: 'catppuccin' as AppTheme,
-                  title: 'Catppuccin Mocha',
-                  badge: t('Classic', 'Классика'),
-                  desc: t(
-                    'Original dark pastel Catppuccin Mocha palette & classic layout',
-                    'Оригинальная тёмная палитра Catppuccin Mocha и классический вид'
-                  ),
-                },
-              ] as const
-            ).map((opt) => {
-              const selected = theme === opt.id;
-              return (
-                <button
-                  key={opt.id}
-                  type="button"
-                  onClick={() => {
-                    if (theme !== opt.id) {
-                      setTheme(opt.id);
-                      toast.success(
-                        opt.id === 'liquid-glass'
-                          ? t('Switched to Liquid Glass theme', 'Включена тема Liquid Glass')
-                          : t('Switched to Catppuccin Mocha theme', 'Включена классическая тема Catppuccin Mocha')
-                      );
-                    }
-                  }}
-                  className={`group text-left p-3.5 rounded-2xl border-2 transition-all cursor-pointer active:scale-[0.99] ${
-                    selected
-                      ? 'border-cat-mauve bg-cat-surface0/60 shadow-lg'
-                      : 'border-cat-surface1/40 bg-cat-surface0/25 hover:border-cat-surface2/70 hover:bg-cat-surface0/45'
-                  }`}
-                >
-                  {/* Visual UI Miniature Preview */}
-                  {opt.id === 'liquid-glass' ? (
-                    <div
-                      className="relative w-full aspect-[16/10] rounded-xl overflow-hidden mb-3 p-2 flex flex-col justify-between border border-white/15"
-                      style={{
-                        background:
-                          'radial-gradient(circle at 22% 20%, rgba(160, 134, 224, 0.72), transparent 55%), radial-gradient(circle at 80% 75%, rgba(112, 108, 152, 0.65), transparent 55%), linear-gradient(135deg, #4b4760 0%, #242330 100%)',
-                      }}
-                    >
-                      <div className="flex gap-2 flex-1 min-h-0">
-                        {/* Floating Glass Sidebar */}
-                        <div className="w-[24%] rounded-lg bg-[#1d1c26]/60 backdrop-blur-md border border-white/20 p-1.5 flex flex-col gap-1">
-                          <div className="h-2 w-full rounded-full bg-white/30 border border-white/25" />
-                          <div className="h-1.5 w-3/4 rounded-full bg-white/15" />
-                          <div className="h-1.5 w-4/5 rounded-full bg-white/15" />
-                          <div className="mt-auto flex items-center gap-1">
-                            <div className="w-2 h-2 rounded-full bg-white/30" />
-                            <div className="h-1 flex-1 rounded-full bg-white/15" />
-                          </div>
-                        </div>
-                        {/* Main Content Cards */}
-                        <div className="flex-1 flex flex-col gap-1.5">
-                          <div className="h-2.5 w-2/5 rounded-full bg-white/85" />
-                          <div className="grid grid-cols-2 gap-1.5">
-                            <div className="h-5 rounded-md bg-white/15 border border-white/20 flex items-center px-1 gap-1">
-                              <div className="w-3 h-3 rounded bg-[#dcd1ff]/80" />
-                              <div className="h-1 flex-1 rounded-full bg-white/50" />
-                              <div className="w-2.5 h-2.5 rounded-full bg-[#e9e2ff]" />
-                            </div>
-                            <div className="h-5 rounded-md bg-white/15 border border-white/20 flex items-center px-1 gap-1">
-                              <div className="w-3 h-3 rounded bg-[#a8ebb8]/80" />
-                              <div className="h-1 flex-1 rounded-full bg-white/50" />
-                              <div className="w-2.5 h-2.5 rounded-full bg-[#e9e2ff]" />
-                            </div>
-                          </div>
-                          <div className="grid grid-cols-3 gap-1.5 flex-1">
-                            <div className="rounded-md bg-white/12 border border-white/15 p-1">
-                              <div className="w-full h-full rounded bg-gradient-to-br from-[#e7beff]/70 to-[#7b66c4]/60" />
-                            </div>
-                            <div className="rounded-md bg-white/12 border border-white/15 p-1">
-                              <div className="w-full h-full rounded bg-gradient-to-br from-[#a8ebb8]/70 to-[#4f8e7c]/60" />
-                            </div>
-                            <div className="rounded-md bg-white/12 border border-white/15 p-1">
-                              <div className="w-full h-full rounded bg-gradient-to-br from-[#f6a5c0]/70 to-[#8f5d84]/60" />
-                            </div>
-                          </div>
-                        </div>
-                      </div>
-                      {/* Floating Glass Player Dock */}
-                      <div className="mt-1.5 h-4 rounded-full bg-[#1a1924]/70 border border-white/20 px-2 flex items-center justify-between">
-                        <div className="flex items-center gap-1">
-                          <div className="w-2.5 h-2.5 rounded-sm bg-[#e7beff]" />
-                          <div className="h-1 w-6 rounded-full bg-white/50" />
-                        </div>
-                        <div className="w-3 h-3 rounded-full bg-[#ebe5ff] shadow" />
-                        <div className="h-1 w-7 rounded-full bg-white/40" />
-                      </div>
-                    </div>
-                  ) : (
-                    <div className="relative w-full aspect-[16/10] rounded-xl overflow-hidden mb-3 flex flex-col justify-between bg-[#1e1e2e] border border-[#313244]">
-                      <div className="flex flex-1 min-h-0">
-                        {/* Classic Catppuccin Sidebar */}
-                        <div className="w-[24%] bg-[#181825] border-r border-[#313244]/70 p-1.5 flex flex-col gap-1">
-                          <div className="h-2 w-full rounded bg-[#313244]" />
-                          <div className="h-1.5 w-3/4 rounded bg-[#45475a]/70" />
-                          <div className="h-1.5 w-4/5 rounded bg-[#45475a]/70" />
-                          <div className="mt-auto h-1.5 w-2/3 rounded bg-[#313244]" />
-                        </div>
-                        {/* Main Catppuccin Content */}
-                        <div className="flex-1 p-2 flex flex-col gap-1.5">
-                          <div className="h-2.5 w-2/5 rounded bg-[#cdd6f4]/80" />
-                          <div className="grid grid-cols-2 gap-1.5">
-                            <div className="h-5 rounded-lg bg-[#cba6f7]/20 border border-[#cba6f7]/35 flex items-center px-1 gap-1">
-                              <div className="w-3 h-3 rounded bg-[#cba6f7]" />
-                              <div className="h-1 flex-1 rounded bg-[#cdd6f4]/50" />
-                            </div>
-                            <div className="h-5 rounded-lg bg-[#a6e3a1]/20 border border-[#a6e3a1]/35 flex items-center px-1 gap-1">
-                              <div className="w-3 h-3 rounded bg-[#a6e3a1]" />
-                              <div className="h-1 flex-1 rounded bg-[#cdd6f4]/50" />
-                            </div>
-                          </div>
-                          <div className="grid grid-cols-3 gap-1.5 flex-1">
-                            <div className="rounded-md bg-[#181825] border border-[#313244] p-1">
-                              <div className="w-full h-full rounded bg-[#313244]" />
-                            </div>
-                            <div className="rounded-md bg-[#181825] border border-[#313244] p-1">
-                              <div className="w-full h-full rounded bg-[#313244]" />
-                            </div>
-                            <div className="rounded-md bg-[#181825] border border-[#313244] p-1">
-                              <div className="w-full h-full rounded bg-[#313244]" />
-                            </div>
-                          </div>
-                        </div>
-                      </div>
-                      {/* Classic Catppuccin Bottom Bar */}
-                      <div className="h-4 bg-[#181825] border-t border-[#313244]/80 px-2 flex items-center justify-between">
-                        <div className="flex items-center gap-1">
-                          <div className="w-2.5 h-2.5 rounded-sm bg-[#cba6f7]/70" />
-                          <div className="h-1 w-6 rounded bg-[#a6adc8]/50" />
-                        </div>
-                        <div className="w-3 h-3 rounded-full bg-[#cba6f7]" />
-                        <div className="h-1 w-7 rounded bg-[#fab387]/70" />
-                      </div>
-                    </div>
+        <section className="bg-cat-mantle p-5 sm:p-6 rounded-3xl border border-cat-surface0/60">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="p-2.5 rounded-xl bg-cat-mauve/20 text-cat-mauve shrink-0">
+                <Palette className="w-5 h-5" />
+              </div>
+              <div className="min-w-0">
+                <h2 className="font-bold text-base text-cat-text">
+                  {t('Appearance & Theme', 'Оформление и тема')}
+                </h2>
+                <p className="text-xs text-cat-subtext0">
+                  {t(
+                    'Switch between Liquid Glass and classic Catppuccin Mocha',
+                    'Переключение между Liquid Glass и классическим Catppuccin Mocha'
                   )}
+                </p>
+              </div>
+            </div>
 
-                  {/* Label + Active Indicator */}
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <span className="font-bold text-sm text-cat-text truncate">{opt.title}</span>
-                      <span
-                        className={`text-[10px] font-bold px-2 py-0.5 rounded-full shrink-0 ${
-                          selected
-                            ? 'bg-cat-mauve text-cat-base'
-                            : 'bg-cat-surface1/60 text-cat-subtext1'
-                        }`}
-                      >
-                        {opt.badge}
-                      </span>
-                    </div>
-                    {selected && (
-                      <span className="w-5 h-5 rounded-full bg-cat-mauve text-cat-base flex items-center justify-center shrink-0">
-                        <Check className="w-3.5 h-3.5 stroke-[3]" />
-                      </span>
-                    )}
-                  </div>
-                  <p className="text-[11px] text-cat-subtext0 mt-1 leading-snug">{opt.desc}</p>
-                </button>
-              );
-            })}
+            <div className="flex items-center bg-cat-surface0 p-1 rounded-2xl border border-cat-surface1/40 self-start sm:self-auto shrink-0">
+              {(
+                [
+                  { id: 'liquid-glass' as AppTheme, label: 'Liquid Glass' },
+                  { id: 'catppuccin' as AppTheme, label: 'Catppuccin Mocha' },
+                ] as const
+              ).map((opt) => {
+                const selected = theme === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => {
+                      if (theme !== opt.id) {
+                        setTheme(opt.id);
+                        toast.success(
+                          opt.id === 'liquid-glass'
+                            ? t('Switched to Liquid Glass theme', 'Включена тема Liquid Glass')
+                            : t('Switched to Catppuccin Mocha theme', 'Включена классическая тема Catppuccin Mocha')
+                        );
+                      }
+                    }}
+                    className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer whitespace-nowrap ${
+                      selected
+                        ? 'bg-cat-mauve text-cat-base shadow-md'
+                        : 'text-cat-subtext0 hover:text-cat-text'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
           </div>
         </section>
 
