@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { Search, Plus, CheckCircle2, Circle, Loader2, Music2, X, Heart } from 'lucide-react';
 import { Track, SpotifySearchResult } from '../types';
 import { apiRequest } from '../api/client';
@@ -72,6 +73,15 @@ export const AddToPlaylistModal: React.FC<AddToPlaylistModalProps> = ({
       loadPlaylists(current?.id || 0);
     }
   }, [isOpen, track?.id, spotifyTrack?.id]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, onClose]);
 
   const loadPlaylists = async (tId: number = 0) => {
     // 1. Instantly render from local cache if available (0 ms)
@@ -410,7 +420,7 @@ export const AddToPlaylistModal: React.FC<AddToPlaylistModalProps> = ({
     }
   };
 
-  if (!isOpen || (!track && !spotifyTrack)) return null;
+  if (!isOpen || (!track && !spotifyTrack) || typeof document === 'undefined') return null;
 
   const displayArtist = activeTrack?.artist || spotifyTrack?.artist || '';
   const displayTitle = activeTrack?.title || spotifyTrack?.title || '';
@@ -429,11 +439,16 @@ export const AddToPlaylistModal: React.FC<AddToPlaylistModalProps> = ({
     'liked songs'.includes(search.toLowerCase()) ||
     t('Liked Songs', 'Любимые треки').toLowerCase().includes(search.toLowerCase());
 
-  return (
-    <div className="fixed inset-0 z-50 bg-cat-crust/80 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in duration-150">
-      <div className="bg-cat-mantle border border-cat-surface1/40 rounded-3xl p-5 max-w-sm w-full shadow-2xl flex flex-col max-h-[85vh]">
+  const modalContent = (
+    <div
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+      className="fixed inset-0 z-[80] bg-cat-crust/80 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in duration-150"
+    >
+      <div className="bg-cat-mantle text-cat-text border border-cat-surface1/40 rounded-3xl p-5 max-w-sm w-full shadow-2xl flex flex-col max-h-[85vh]">
         {/* Header */}
-        <div className="flex items-center justify-between pb-3 border-b border-cat-surface0/60">
+        <div className="flex items-center justify-between pb-3 border-b border-cat-surface0/60 shrink-0">
           <div>
             <h3 className="font-bold text-base text-cat-text">{t('Add to Playlist', 'Добавить в плейлист')}</h3>
             <p className="text-xs text-cat-subtext0 truncate max-w-[240px]">
@@ -454,7 +469,7 @@ export const AddToPlaylistModal: React.FC<AddToPlaylistModalProps> = ({
         </div>
 
         {/* Search input */}
-        <div className="relative mt-3">
+        <div className="relative mt-3 shrink-0">
           <Search className="w-4 h-4 text-cat-subtext0 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
           <input
             type="text"
@@ -466,7 +481,7 @@ export const AddToPlaylistModal: React.FC<AddToPlaylistModalProps> = ({
         </div>
 
         {/* Create playlist toggle / form */}
-        <div className="mt-3">
+        <div className="mt-3 shrink-0">
           {creatingNew ? (
             <form onSubmit={handleCreatePlaylist} className="flex gap-2 items-center">
               <input
@@ -504,7 +519,7 @@ export const AddToPlaylistModal: React.FC<AddToPlaylistModalProps> = ({
         </div>
 
         {/* Playlists list */}
-        <div className="flex-1 overflow-y-auto mt-2 pr-1 space-y-3 custom-scrollbar min-h-[160px]">
+        <div className="flex-1 min-h-0 overflow-y-auto mt-2 pr-1 space-y-3 custom-scrollbar">
           {/* Special Section: Любимые треки */}
           {showLikedSongs && (
             <div className="pb-1 border-b border-cat-surface0/60">
@@ -639,7 +654,7 @@ export const AddToPlaylistModal: React.FC<AddToPlaylistModalProps> = ({
         </div>
 
         {/* Footer */}
-        <div className="pt-3 border-t border-cat-surface0/60 mt-3 flex justify-end">
+        <div className="pt-3 border-t border-cat-surface0/60 mt-3 flex justify-end shrink-0">
           <button
             onClick={onClose}
             className="px-5 py-2 rounded-2xl bg-cat-surface0 hover:bg-cat-surface1 text-cat-text text-xs font-bold transition-colors cursor-pointer active:scale-95"
@@ -650,4 +665,6 @@ export const AddToPlaylistModal: React.FC<AddToPlaylistModalProps> = ({
       </div>
     </div>
   );
+
+  return createPortal(modalContent, document.body);
 };
