@@ -11,6 +11,7 @@ interface TrackRowProps {
   index: number;
   playlistName?: string;
   isLikedOverride?: boolean;
+  showDateInline?: boolean;
   onPlay: ((track: Track, index: number) => void) | (() => void);
   onOpenMenu: (e: React.MouseEvent, track: Track) => void;
   onOpenPlaylists?: (track: Track) => void;
@@ -38,6 +39,7 @@ export const TrackRow: React.FC<TrackRowProps> = React.memo(({
   track,
   index,
   isLikedOverride,
+  showDateInline = false,
   onPlay,
   onOpenMenu,
   onOpenPlaylists,
@@ -52,6 +54,7 @@ export const TrackRow: React.FC<TrackRowProps> = React.memo(({
   const isGlass = useThemeStore((s) => s.theme === 'liquid-glass');
 
   const displayAlbum = track.album || '-';
+  const formattedDate = formatDate(track.added_at, lang);
 
   return (
     <div
@@ -109,9 +112,16 @@ export const TrackRow: React.FC<TrackRowProps> = React.memo(({
               </span>
             )}
           </div>
-          <p className="text-xs text-cat-subtext0 truncate mt-0.5 md:hidden">
-            <ArtistLinks artist={track.artist} stopPropagation />
-          </p>
+          <div className="flex items-center gap-1.5 text-xs text-cat-subtext0 mt-0.5 md:hidden min-w-0">
+            <span className="truncate min-w-0">
+              <ArtistLinks artist={track.artist} stopPropagation />
+            </span>
+            {showDateInline && formattedDate !== '-' && (
+              <span className="text-[11px] text-cat-subtext0/75 shrink-0 whitespace-nowrap">
+                · {formattedDate}
+              </span>
+            )}
+          </div>
         </div>
       </div>
 
@@ -126,12 +136,21 @@ export const TrackRow: React.FC<TrackRowProps> = React.memo(({
       </div>
 
       {/* Col 4: Date Added (desktop xl+) */}
-      <div className="hidden xl:block w-28 text-xs text-cat-subtext0/80 truncate pr-3 font-sans">
-        {formatDate(track.added_at, lang)}
+      <div
+        className={`hidden xl:block w-28 text-xs truncate pr-3 font-sans ${
+          showDateInline ? 'text-cat-subtext1 font-medium' : 'text-cat-subtext0/80'
+        }`}
+      >
+        {formattedDate}
       </div>
 
       {/* Col 5: Duration & Heart & 3-Dots Menu */}
       <div className="flex items-center gap-2 sm:gap-3 flex-shrink-0">
+        {showDateInline && formattedDate !== '-' && (
+          <span className="hidden md:inline xl:hidden text-[11px] text-cat-subtext0/80 whitespace-nowrap mr-0.5">
+            {formattedDate}
+          </span>
+        )}
         <button
           onClick={(e) => {
             e.stopPropagation();

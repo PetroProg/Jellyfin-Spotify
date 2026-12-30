@@ -1,9 +1,10 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { Heart, Play, Shuffle, ArrowLeft, Download, Check, Loader2, RefreshCw } from 'lucide-react';
+import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
+import { Heart, Play, Shuffle, ArrowLeft, Download, Check, Loader2, RefreshCw, ArrowUpDown, ArrowUp, ArrowDown } from 'lucide-react';
 import { Track, DownloadJob } from '../types';
 import { apiRequest } from '../api/client';
 import { useOfflineStore } from '../store/offlineStore';
 import { getOfflinePlaylistData, saveOfflinePlaylistData, partitionCachedTracks } from '../utils/offline';
+import { PlaylistDateSortBar } from '../components/PlaylistDateSortBar';
 import { TrackRow } from '../components/TrackRow';
 import { VirtualTrackList } from '../components/VirtualTrackList';
 import { ContextMenu } from '../components/ContextMenu';
@@ -13,10 +14,20 @@ import { usePlayerStore } from '../store/playerStore';
 import { toast, confirmDialog } from '../store/toastStore';
 import { useI18nStore, formatTrackCount } from '../store/i18nStore';
 import { usePageRefresh } from '../utils/pullRefresh';
+import {
+  DateSortMode,
+  PlaylistSortPref,
+  SortField,
+  loadPlaylistSortPref,
+  savePlaylistSortPref,
+  sortPlaylistTracks,
+} from '../utils/playlistSort';
 
 interface LikedSongsProps {
   onBack?: () => void;
 }
+
+const DEFAULT_LIKED_SORT: PlaylistSortPref = { field: 'date', asc: false };
 
 export const LikedSongs: React.FC<LikedSongsProps> = ({ onBack }) => {
   const lang = useI18nStore((s) => s.lang);
@@ -42,7 +53,42 @@ export const LikedSongs: React.FC<LikedSongsProps> = ({ onBack }) => {
   const [activeJob, setActiveJob] = useState<DownloadJob | null>(null);
   const [syncingSpotify, setSyncingSpotify] = useState(false);
   const [spotifyConnected, setSpotifyConnected] = useState(false);
+  const [sortPref, setSortPref] = useState<PlaylistSortPref>(() =>
+    loadPlaylistSortPref(LIKED_PLAYLIST_ID, DEFAULT_LIKED_SORT)
+  );
+  const sortField = sortPref.field;
+  const sortAsc = sortPref.asc;
   const containerRef = useRef<HTMLDivElement>(null);
+
+  const applySort = useCallback((field: SortField, asc: boolean) => {
+    const next: PlaylistSortPref = { field, asc };
+    setSortPref(next);
+    savePlaylistSortPref(LIKED_PLAYLIST_ID, next, DEFAULT_LIKED_SORT);
+  }, []);
+
+  const handleSort = useCallback(
+    (field: SortField) => {
+      if (sortField === field) {
+        applySort(field, !sortAsc);
+      } else {
+        applySort(field, field === 'date' ? false : true);
+      }
+    },
+    [sortField, sortAsc, applySort]
+  );
+
+  const handleSelectDateMode = useCallback(
+    (mode: DateSortMode) => {
+      if (mode === 'oldest') applySort('date', true);
+      else applySort('date', false);
+    },
+    [applySort]
+  );
+
+  const sortedTracks = useMemo(
+    () => sortPlaylistTracks(tracks, sortField, sortAsc),
+    [tracks, sortField, sortAsc]
+  );
 
   const isDownloaded = useOfflineStore((s) => s.downloadedIds.includes(LIKED_PLAYLIST_ID));
   const offlineProgress = useOfflineStore((s) => s.progress[LIKED_PLAYLIST_ID]);
@@ -57,8 +103,8 @@ export const LikedSongs: React.FC<LikedSongsProps> = ({ onBack }) => {
   const addToQueue = usePlayerStore((s) => s.addToQueue);
   const likedCount = usePlayerStore((s) => s.likedTrackIds.length);
 
-  const tracksRef = useRef(tracks);
-  tracksRef.current = tracks;
+  const tracksRef = useRef(sortedTracks);
+  tracksRef.current = sortedTracks;
 
   const handlePlayRow = useCallback(
     (track: Track, index: number) => {
@@ -295,7 +341,7 @@ export const LikedSongs: React.FC<LikedSongsProps> = ({ onBack }) => {
       if (liked && track && track.id > 0) {
         setTracks((prev) => {
           if (prev.some((t) => t.id === track.id)) return prev;
-          return [track, ...prev];
+          return [{ ...track, added_at: track.added_at || new Date().toISOString() }, ...prev];
         });
       } else if (liked === false && trackId) {
         setTracks((prev) => prev.filter((t) => t.id !== trackId));
@@ -394,8 +440,8 @@ export const LikedSongs: React.FC<LikedSongsProps> = ({ onBack }) => {
           <p className="text-xs text-cat-subtext0 mt-2">{formatTrackCount(tracks.length, lang)}</p>
           <div className="flex items-center justify-center sm:justify-start gap-3 mt-4 flex-wrap w-full max-w-full">
             <button
-              onClick={() => tracks.length > 0 && playTrack(tracks[0], tracks, 0, LIKED_PLAYLIST_ID)}
-              disabled={tracks.length === 0}
+              onClick={() => sortedTracks.length > 0 && playTrack(sortedTracks[0], sortedTracks, 0, LIKED_PLAYLIST_ID)}
+              disabled={sortedTracks.length === 0}
               className="flex items-center gap-2 px-5 py-2.5 rounded-full bg-cat-mauve text-cat-base font-bold hover:opacity-95 active:scale-95 transition-all disabled:opacity-40"
             >
               <Play className="w-4 h-4 fill-current" />
@@ -403,11 +449,11 @@ export const LikedSongs: React.FC<LikedSongsProps> = ({ onBack }) => {
             </button>
             <button
               onClick={() => {
-                if (tracks.length > 0) {
-                  shufflePlay(tracks);
+                if (sortedTracks.length > 0) {
+                  shufflePlay(sortedTracks, LIKED_PLAYLIST_ID);
                 }
               }}
-              disabled={tracks.length === 0}
+              disabled={sortedTracks.length === 0}
               title={t('Shuffle', 'Перемешать')}
               className="p-2.5 rounded-full bg-cat-surface0 hover:bg-cat-surface1 text-cat-text active:scale-95 transition-all disabled:opacity-40 cursor-pointer"
             >
@@ -501,23 +547,107 @@ export const LikedSongs: React.FC<LikedSongsProps> = ({ onBack }) => {
         </div>
       )}
 
+      {/* Date Added Sort Control (mobile + desktop, saved for Liked Songs) */}
+      {tracks.length > 0 && (
+        <PlaylistDateSortBar
+          sortField={sortField}
+          sortAsc={sortAsc}
+          showDefaultOption={false}
+          onSelectDateMode={handleSelectDateMode}
+        />
+      )}
+
       {/* Sorting / Table Header */}
       <div className="border-b border-cat-surface0/60 pb-2 mb-2 flex items-center justify-between text-xs font-semibold text-cat-subtext0 px-2 sm:px-3 w-full max-w-full">
         <div className="flex items-center gap-3 sm:gap-4 flex-1 md:w-2/5 md:flex-initial min-w-0">
-          <span className="w-6 text-center shrink-0">#</span>
-          <span className="truncate">{t('Title', 'Название')}</span>
+          <button
+            type="button"
+            onClick={() => applySort('date', false)}
+            title={t('Newest first', 'Сначала новые')}
+            className={`w-6 text-center shrink-0 transition-colors cursor-pointer ${
+              sortField === 'date' && !sortAsc ? 'text-cat-mauve' : 'hover:text-cat-text'
+            }`}
+          >
+            #
+          </button>
+          <button
+            type="button"
+            onClick={() => handleSort('title')}
+            className={`flex items-center gap-1 transition-colors truncate cursor-pointer ${
+              sortField === 'title' ? 'text-cat-mauve' : 'hover:text-cat-text'
+            }`}
+          >
+            {t('Title', 'Название')}{' '}
+            {sortField === 'title' ? (
+              sortAsc ? <ArrowUp className="w-3 h-3 shrink-0" /> : <ArrowDown className="w-3 h-3 shrink-0" />
+            ) : (
+              <ArrowUpDown className="w-3 h-3 shrink-0 opacity-70" />
+            )}
+          </button>
         </div>
         <div className="hidden md:flex items-center w-1/5 pr-3">
-          <span>{t('Artist', 'Исполнитель')}</span>
+          <button
+            type="button"
+            onClick={() => handleSort('artist')}
+            className={`flex items-center gap-1 transition-colors cursor-pointer ${
+              sortField === 'artist' ? 'text-cat-mauve' : 'hover:text-cat-text'
+            }`}
+          >
+            {t('Artist', 'Исполнитель')}{' '}
+            {sortField === 'artist' ? (
+              sortAsc ? <ArrowUp className="w-3 h-3" /> : <ArrowDown className="w-3 h-3" />
+            ) : (
+              <ArrowUpDown className="w-3 h-3 opacity-70" />
+            )}
+          </button>
         </div>
         <div className="hidden lg:flex items-center w-1/5 pr-3">
-          <span>{t('Album', 'Альбом')}</span>
+          <button
+            type="button"
+            onClick={() => handleSort('album')}
+            className={`flex items-center gap-1 transition-colors cursor-pointer ${
+              sortField === 'album' ? 'text-cat-mauve' : 'hover:text-cat-text'
+            }`}
+          >
+            {t('Album', 'Альбом')}{' '}
+            {sortField === 'album' ? (
+              sortAsc ? <ArrowUp className="w-3 h-3" /> : <ArrowDown className="w-3 h-3" />
+            ) : (
+              <ArrowUpDown className="w-3 h-3 opacity-70" />
+            )}
+          </button>
         </div>
         <div className="hidden xl:flex items-center w-28 pr-3">
-          <span>{t('Date', 'Дата')}</span>
+          <button
+            type="button"
+            onClick={() => handleSort('date')}
+            className={`flex items-center gap-1 transition-colors cursor-pointer ${
+              sortField === 'date' ? 'text-cat-mauve' : 'hover:text-cat-text'
+            }`}
+          >
+            {t('Date', 'Дата')}{' '}
+            {sortField === 'date' ? (
+              sortAsc ? <ArrowUp className="w-3 h-3" /> : <ArrowDown className="w-3 h-3" />
+            ) : (
+              <ArrowUpDown className="w-3 h-3 opacity-70" />
+            )}
+          </button>
         </div>
         <div className="flex items-center gap-3 sm:gap-6 shrink-0">
-          <span>{t('Time', 'Время')}</span>
+          <button
+            type="button"
+            onClick={() => handleSort('duration')}
+            className={`flex items-center gap-1 transition-colors cursor-pointer ${
+              sortField === 'duration' ? 'text-cat-mauve' : 'hover:text-cat-text'
+            }`}
+          >
+            {t('Time', 'Время')}{' '}
+            {sortField === 'duration' ? (
+              sortAsc ? <ArrowUp className="w-3 h-3 shrink-0" /> : <ArrowDown className="w-3 h-3 shrink-0" />
+            ) : (
+              <ArrowUpDown className="w-3 h-3 shrink-0 opacity-70" />
+            )}
+          </button>
           <span className="w-7 shrink-0" />
         </div>
       </div>
@@ -528,13 +658,13 @@ export const LikedSongs: React.FC<LikedSongsProps> = ({ onBack }) => {
           <div className="py-12 text-center text-cat-subtext0 text-sm">
             {t('Loading Liked Songs...', 'Загрузка любимых треков...')}
           </div>
-        ) : tracks.length === 0 ? (
+        ) : sortedTracks.length === 0 ? (
           <div className="py-12 text-center text-cat-subtext0 text-sm">
             {t('You do not have any Liked Songs yet', 'У вас пока нет любимых треков')}
           </div>
         ) : (
           <VirtualTrackList
-            items={tracks}
+            items={sortedTracks}
             containerRef={containerRef}
             getItemKey={(track) => track.id}
             renderItem={(track, i) => (
@@ -543,6 +673,7 @@ export const LikedSongs: React.FC<LikedSongsProps> = ({ onBack }) => {
                 index={i}
                 playlistName="Любимые треки"
                 isLikedOverride={true}
+                showDateInline={sortField === 'date'}
                 onPlay={handlePlayRow}
                 onOpenMenu={handleOpenMenu}
                 onOpenPlaylists={handleOpenPlaylists}
