@@ -1,7 +1,26 @@
 import { Playlist, Track } from '../types';
 import { tr, td } from '../store/i18nStore';
 import { evictTrackFromStreamCache, setStreamCachePlayingTrackId } from './streamCache';
-import { isRemoteStreamPriorityActive, shouldAvoidBackgroundOfflineSync, bumpTrackStreamVersion } from './networkQuality';
+import {
+  isRemoteStreamPriorityActive,
+  shouldAvoidBackgroundOfflineSync,
+  bumpTrackStreamVersion,
+  getOfflineDownloadConcurrency,
+} from './networkQuality';
+import {
+  getMetaCache,
+  setMetaCache,
+  deleteMetaCache,
+  deleteMetaCacheByPrefix,
+} from './idbCache';
+import {
+  supportsNativeOfflineStorage,
+  nativeCacheOfflineTrack,
+  nativeIsTrackCachedOffline,
+  nativeRemoveOfflineTrack,
+  nativeClearOfflineTracks,
+  nativeGetOfflineCachedIds,
+} from './nativeAudioBridge';
 
 export const CACHE_NAME = 'jellyfin-spotify-audio-cache-v3';
 export const LEGACY_CACHE_NAME = 'jellyfin-spotify-audio-cache';
@@ -9,6 +28,9 @@ export const LEGACY_CACHE_NAME_V2 = 'jellyfin-spotify-audio-cache-v2';
 export const OFFLINE_PLAYLISTS_KEY = 'offline_playlists_ids';
 export const OFFLINE_PLAYLIST_PREFIX = 'jellyfy_offline_playlist_';
 export const ALL_PLAYLISTS_CACHE_KEY = 'jellyfy_all_playlists_cache';
+export const ALL_PLAYLISTS_VERSION_KEY = 'jellyfy_all_playlists_version';
+export const DAILY_MIXES_CACHE_KEY = 'jellyfy_daily_mixes_cache';
+export const DAILY_MIXES_VERSION_KEY = 'jellyfy_daily_mixes_version';
 export const DOWNLOAD_QUEUE_KEY = 'jellyfy_download_queue';
 
 // Automatically purge outdated audio caches (v1 and v2) that may contain stale or mismatched audio
@@ -150,9 +172,12 @@ export function removeDownloadQueueItem(playlistId: number): void {
   }
 }
 
-export function saveAllPlaylistsCache(playlists: Playlist[]): void {
+export function saveAllPlaylistsCache(playlists: Playlist[], version?: string): void {
   try {
-    localStorage.setItem(ALL_PLAYLISTS_CACHE_KEY, JSON.stringify(playlists));
+    setMetaCache(ALL_PLAYLISTS_CACHE_KEY, playlists);
+    if (version) {
+      localStorage.setItem(ALL_PLAYLISTS_VERSION_KEY, version);
+    }
   } catch (err) {
     console.warn('[Offline] Failed to save all playlists cache:', err);
   }
@@ -160,10 +185,46 @@ export function saveAllPlaylistsCache(playlists: Playlist[]): void {
 
 export function getAllPlaylistsCache(): Playlist[] {
   try {
-    const raw = localStorage.getItem(ALL_PLAYLISTS_CACHE_KEY);
-    return raw ? JSON.parse(raw) : [];
+    const cached = getMetaCache<Playlist[]>(ALL_PLAYLISTS_CACHE_KEY);
+    return Array.isArray(cached) ? cached : [];
   } catch {
     return [];
+  }
+}
+
+export function getAllPlaylistsVersion(): string {
+  try {
+    return localStorage.getItem(ALL_PLAYLISTS_VERSION_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+export function saveDailyMixesCache(mixes: Playlist[], version?: string): void {
+  try {
+    setMetaCache(DAILY_MIXES_CACHE_KEY, mixes);
+    if (version) {
+      localStorage.setItem(DAILY_MIXES_VERSION_KEY, version);
+    }
+  } catch (err) {
+    console.warn('[Offline] Failed to save daily mixes cache:', err);
+  }
+}
+
+export function getDailyMixesCache(): Playlist[] {
+  try {
+    const cached = getMetaCache<Playlist[]>(DAILY_MIXES_CACHE_KEY);
+    return Array.isArray(cached) ? cached : [];
+  } catch {
+    return [];
+  }
+}
+
+export function getDailyMixesVersion(): string {
+  try {
+    return localStorage.getItem(DAILY_MIXES_VERSION_KEY) || '';
+  } catch {
+    return '';
   }
 }
 
@@ -193,7 +254,7 @@ export function saveOfflinePlaylistData(
       version: version || (playlist as any)?.version,
       updatedAt: Date.now(),
     };
-    localStorage.setItem(key, JSON.stringify(payload));
+    setMetaCache(key, payload);
 
     if (markDownloaded) {
       markPlaylistDownloaded(playlist.id);
@@ -207,9 +268,7 @@ export function getOfflinePlaylistData(
   playlistId: number
 ): { playlist: Playlist; tracks: Track[]; version?: string } | null {
   try {
-    const raw = localStorage.getItem(`${OFFLINE_PLAYLIST_PREFIX}${playlistId}`);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw);
+    const parsed = getMetaCache<any>(`${OFFLINE_PLAYLIST_PREFIX}${playlistId}`);
     if (!parsed || !parsed.playlist || Number(parsed.playlist.id) !== Number(playlistId)) {
       return null;
     }
@@ -272,7 +331,7 @@ export function updateOfflinePlaylistMeta(
 
 export function deleteOfflinePlaylist(playlistId: number): void {
   try {
-    localStorage.removeItem(`${OFFLINE_PLAYLIST_PREFIX}${playlistId}`);
+    deleteMetaCache(`${OFFLINE_PLAYLIST_PREFIX}${playlistId}`);
     unmarkPlaylistDownloaded(playlistId);
     const all = getAllPlaylistsCache().filter((p) => p.id !== playlistId);
     saveAllPlaylistsCache(all);
@@ -459,7 +518,29 @@ export async function partitionCachedTracks(tracks: Track[]): Promise<{
   missingTracks: Track[];
   cachedCount: number;
 }> {
-  if (typeof window === 'undefined' || !('caches' in window) || !tracks || tracks.length === 0) {
+  if (typeof window === 'undefined' || !tracks || tracks.length === 0) {
+    return { cachedTracks: [], missingTracks: tracks || [], cachedCount: 0 };
+  }
+
+  // Native Android permanent offline storage path (0ms lookup, directly readable by ExoPlayer offline)
+  if (supportsNativeOfflineStorage()) {
+    const nativeSet = new Set<number>(nativeGetOfflineCachedIds());
+    const cachedTracks: Track[] = [];
+    const missingTracks: Track[] = [];
+    for (const track of tracks) {
+      if (!track || !track.id || track.id <= 0) continue;
+      if (nativeSet.has(track.id) || nativeIsTrackCachedOffline(track.id)) {
+        addCachedTrackId(track.id);
+        cachedTracks.push(track);
+      } else {
+        removeCachedTrackId(track.id);
+        missingTracks.push(track);
+      }
+    }
+    return { cachedTracks, missingTracks, cachedCount: cachedTracks.length };
+  }
+
+  if (!('caches' in window)) {
     return { cachedTracks: [], missingTracks: tracks || [], cachedCount: 0 };
   }
   try {
@@ -646,7 +727,16 @@ export async function getCachedTrackUrl(trackId: number): Promise<string | null>
  * Checks whether track is already saved in local offline cache.
  */
 export async function isTrackCached(trackId: number): Promise<boolean> {
-  if (typeof window === 'undefined' || !('caches' in window) || !trackId || trackId <= 0) return false;
+  if (typeof window === 'undefined' || !trackId || trackId <= 0) return false;
+
+  if (supportsNativeOfflineStorage()) {
+    const ok = nativeIsTrackCachedOffline(trackId);
+    if (ok) addCachedTrackId(trackId);
+    else removeCachedTrackId(trackId);
+    return ok;
+  }
+
+  if (!('caches' in window)) return false;
   if (activeBlobUrls.has(trackId)) return true;
 
   try {
@@ -670,18 +760,56 @@ export async function isTrackCached(trackId: number): Promise<boolean> {
 }
 
 /**
- * Downloads a single track cleanly into CacheStorage without partial range errors,
- * with timeout and abort resilience.
+ * Downloads a single track cleanly in original quality into native offline storage (Android APK)
+ * or CacheStorage (Web/PWA) without partial range errors, with timeout and abort resilience.
  */
 export async function cacheTrackOffline(
   track: Track,
   timeoutMs = 30000,
   externalSignal?: AbortSignal
 ): Promise<boolean> {
-  if (typeof window === 'undefined' || !('caches' in window) || !track || !track.id || track.id <= 0) return false;
+  if (typeof window === 'undefined' || !track || !track.id || track.id <= 0) return false;
   if (track.is_downloaded === false || track.is_downloaded === 0) return false;
 
   const streamUrl = `/api/stream/${track.id}`;
+
+  // Android APK: download directly into ExoPlayer's permanent native offline store (100% original quality, zero WebView CacheStorage duplication)
+  if (supportsNativeOfflineStorage()) {
+    if (nativeIsTrackCachedOffline(track.id)) {
+      addCachedTrackId(track.id);
+      failedTrackCooldowns.delete(track.id);
+      return true;
+    }
+    const ok = await nativeCacheOfflineTrack(track.id, streamUrl, Math.max(timeoutMs, 45000), externalSignal);
+    if (ok) {
+      addCachedTrackId(track.id);
+      failedTrackCooldowns.delete(track.id);
+      // Warm cover art into browser image cache non-blockingly
+      if (track.cover_url && !track.cover_url.startsWith('data:') && 'caches' in window) {
+        caches
+          .open('jellyfy-images-cache')
+          .then((imgCache) =>
+            imgCache.match(track.cover_url!).then((m) => {
+              if (!m) {
+                fetch(track.cover_url!, { signal: AbortSignal.timeout(6000) })
+                  .then((cRes) => {
+                    if (cRes.ok) imgCache.put(track.cover_url!, cRes);
+                  })
+                  .catch(() => {});
+              }
+            })
+          )
+          .catch(() => {});
+      }
+      return true;
+    }
+    if (!externalSignal?.aborted) {
+      recordTrackDownloadFailure(track.id);
+    }
+    return false;
+  }
+
+  if (!('caches' in window)) return false;
   try {
     const cache = await caches.open(CACHE_NAME);
     const existing = await cache.match(streamUrl);
@@ -851,7 +979,7 @@ export async function syncDownloadedPlaylist(
   onProgress?: (done: number, total: number) => void
 ): Promise<number> {
   if (!isPlaylistDownloaded(playlistId) || !tracks || tracks.length === 0) return 0;
-  if (!('caches' in window)) return 0;
+  if (!supportsNativeOfflineStorage() && !('caches' in window)) return 0;
 
   if (playlist) {
     saveOfflinePlaylistData(playlist, tracks);
@@ -868,31 +996,48 @@ export async function syncDownloadedPlaylist(
     onProgress(currentTotalDone, tracks.length);
   }
 
-  for (const t of actionableMissing) {
-    let waitedMs = 0;
-    while (isRemoteStreamPriorityActive() && waitedMs < 15000) {
-      await new Promise((r) => setTimeout(r, 1000));
-      waitedMs += 1000;
+  const concurrency = Math.max(1, Math.min(3, getOfflineDownloadConcurrency()));
+  let cursor = 0;
+
+  const worker = async () => {
+    while (true) {
+      const idx = cursor++;
+      if (idx >= actionableMissing.length) break;
+      const t = actionableMissing[idx];
+
+      let waitedMs = 0;
+      while (isRemoteStreamPriorityActive() && waitedMs < 15000) {
+        await new Promise((r) => setTimeout(r, 1000));
+        waitedMs += 1000;
+      }
+
+      const success = await cacheTrackOffline(t);
+      if (success) {
+        downloadedCount++;
+        currentTotalDone = Math.min(tracks.length, currentTotalDone + 1);
+      }
+      if (onProgress) {
+        onProgress(currentTotalDone, tracks.length);
+      }
     }
-    const success = await cacheTrackOffline(t);
-    if (success) {
-      downloadedCount++;
-      currentTotalDone++;
-    }
-    if (onProgress) {
-      onProgress(currentTotalDone, tracks.length);
-    }
-  }
+  };
+
+  await Promise.all(
+    Array.from({ length: Math.min(concurrency, actionableMissing.length) }, () => worker())
+  );
 
   return downloadedCount;
 }
 
 /**
- * Evicts a single track from the browser's CacheStorage and in-memory Blob URL cache,
- * ensuring immediate fresh playback when replaced with a Studio Master.
+ * Evicts a single track from local offline storage (native Android or browser CacheStorage)
+ * and in-memory Blob URL cache, ensuring immediate fresh playback when replaced with a Studio Master.
  */
 export async function evictTrackOfflineCache(trackId: number): Promise<void> {
   if (!trackId || typeof window === 'undefined') return;
+  if (supportsNativeOfflineStorage()) {
+    nativeRemoveOfflineTrack(trackId);
+  }
   try {
     if ('caches' in window) {
       for (const name of [CACHE_NAME, LEGACY_CACHE_NAME, LEGACY_CACHE_NAME_V2]) {
@@ -916,24 +1061,31 @@ export async function evictTrackOfflineCache(trackId: number): Promise<void> {
  * Removes downloaded playlist and revokes its memory Blob URLs.
  */
 export async function removePlaylistOffline(playlistId: number, tracks: Track[]): Promise<void> {
-  if (!('caches' in window)) return;
-  const cache = await caches.open(CACHE_NAME);
+  if (supportsNativeOfflineStorage()) {
+    for (const track of tracks) {
+      if (track?.id > 0) {
+        nativeRemoveOfflineTrack(track.id);
+        removeCachedTrackId(track.id);
+      }
+    }
+  }
+  if ('caches' in window) {
+    const cache = await caches.open(CACHE_NAME);
 
-  for (const track of tracks) {
-    const streamUrl = `/api/stream/${track.id}`;
-    await cache.delete(streamUrl).catch(() => {});
-    const blobUrl = activeBlobUrls.get(track.id);
-    if (blobUrl) {
-      URL.revokeObjectURL(blobUrl);
-      activeBlobUrls.delete(track.id);
+    for (const track of tracks) {
+      const streamUrl = `/api/stream/${track.id}`;
+      await cache.delete(streamUrl).catch(() => {});
+      const blobUrl = activeBlobUrls.get(track.id);
+      if (blobUrl) {
+        URL.revokeObjectURL(blobUrl);
+        activeBlobUrls.delete(track.id);
+      }
     }
   }
 
   unmarkPlaylistDownloaded(playlistId);
   removeDownloadQueueItem(playlistId);
-  try {
-    localStorage.removeItem(`${OFFLINE_PLAYLIST_PREFIX}${playlistId}`);
-  } catch (_) {}
+  deleteMetaCache(`${OFFLINE_PLAYLIST_PREFIX}${playlistId}`);
 }
 
 export async function getOfflineStorageUsage(): Promise<string> {
@@ -946,6 +1098,9 @@ export async function getOfflineStorageUsage(): Promise<string> {
 }
 
 export async function clearAllOfflineCache(): Promise<void> {
+  if (supportsNativeOfflineStorage()) {
+    nativeClearOfflineTracks();
+  }
   if ('caches' in window) {
     await caches.delete(CACHE_NAME);
   }
@@ -954,13 +1109,11 @@ export async function clearAllOfflineCache(): Promise<void> {
   }
   activeBlobUrls.clear();
 
-  const ids = getOfflinePlaylistIds();
-  for (const id of ids) {
-    try {
-      localStorage.removeItem(`${OFFLINE_PLAYLIST_PREFIX}${id}`);
-    } catch (_) {}
-  }
+  deleteMetaCacheByPrefix(OFFLINE_PLAYLIST_PREFIX);
+  deleteMetaCache(ALL_PLAYLISTS_CACHE_KEY);
+  deleteMetaCache(DAILY_MIXES_CACHE_KEY);
   localStorage.removeItem(OFFLINE_PLAYLISTS_KEY);
-  localStorage.removeItem(ALL_PLAYLISTS_CACHE_KEY);
+  localStorage.removeItem(ALL_PLAYLISTS_VERSION_KEY);
+  localStorage.removeItem(DAILY_MIXES_VERSION_KEY);
   localStorage.removeItem(DOWNLOAD_QUEUE_KEY);
 }

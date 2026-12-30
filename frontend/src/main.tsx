@@ -10,6 +10,7 @@ import {
   setPwaRegistration,
   setPwaUpdatePostponed,
 } from './utils/pwaUpdate';
+import { initMetadataCache } from './utils/idbCache';
 import App from './App';
 import './index.css';
 
@@ -82,8 +83,14 @@ if ('serviceWorker' in navigator) {
   });
 }
 
-ReactDOM.createRoot(document.getElementById('root')!).render(
-  <React.StrictMode>
-    <App />
-  </React.StrictMode>,
-);
+// Hydrate IndexedDB metadata mirror before first render (bounded 250ms race so startup never blocks)
+Promise.race([
+  initMetadataCache(),
+  new Promise<void>((resolve) => setTimeout(resolve, 250)),
+]).finally(() => {
+  ReactDOM.createRoot(document.getElementById('root')!).render(
+    <React.StrictMode>
+      <App />
+    </React.StrictMode>,
+  );
+});

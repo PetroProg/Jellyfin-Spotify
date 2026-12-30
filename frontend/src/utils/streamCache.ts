@@ -286,7 +286,6 @@ export async function prefetchTrackToStreamCache(
       const startedAt = performance.now();
       const res = await fetch(targetUrl, {
         signal: controller.signal,
-        headers: { 'Cache-Control': 'no-cache' },
       });
 
       if (!res.ok || res.status !== 200 || res.headers.get('x-stream-partial') === '1') {

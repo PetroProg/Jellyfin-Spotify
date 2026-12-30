@@ -9,6 +9,7 @@ import {
   getCachedTrackUrl,
   isTrackCached,
   saveOfflinePlaylistData,
+  getOfflinePlaylistData,
   getSynchronousBlobUrl,
   prewarmQueueBlobUrls,
   shouldTrackBeCachedOffline,
@@ -30,6 +31,7 @@ import {
   reportStreamStall,
   resetStreamStalls,
   registerRemoteStreamPriorityCheck,
+  recordEstimatedBandwidthKbps,
 } from '../utils/networkQuality';
 import {
   getSynchronousStreamBlob,
@@ -1632,6 +1634,9 @@ function startPlaybackForTrack(track: Track, startTime = 0, autoPlay = true) {
       bufferedEnd: 0,
     });
     markTrackTransitionEnd();
+    if (autoPlay) {
+      schedulePrepareUpcomingOnServer();
+    }
     return;
   }
 
@@ -4181,7 +4186,21 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
 
     loadLikes: async () => {
       try {
-        const data = await apiRequest<{ tracks: Track[]; version?: string }>('/likes', { timeoutMs: 5000 });
+        const cachedLikes = getOfflinePlaylistData(-1);
+        const cachedVer =
+          cachedLikes && cachedLikes.tracks.length > 0
+            ? (localStorage.getItem('jellyfy_cached_liked_version') || cachedLikes.version || '')
+            : '';
+        const data = await apiRequest<{ upToDate?: boolean; tracks?: Track[]; version?: string }>(
+          cachedVer ? `/likes?version=${encodeURIComponent(cachedVer)}` : '/likes',
+          { timeoutMs: 5000 }
+        );
+        if (data.upToDate && cachedLikes && cachedLikes.tracks.length > 0) {
+          const pendingNegIds = get().likedTrackIds.filter((id) => id < 0);
+          const ids = Array.from(new Set([...cachedLikes.tracks.map((t) => t.id), ...pendingNegIds]));
+          set({ likedTrackIds: ids });
+          return;
+        }
         const tracks = data.tracks || [];
         // Keep any optimistic negative IDs for currently playing instant tracks
         const pendingNegIds = get().likedTrackIds.filter((id) => id < 0);
@@ -4189,7 +4208,9 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
         set({ likedTrackIds: ids });
         localStorage.setItem(STORAGE_KEY_LIKED_IDS, JSON.stringify(ids));
         localStorage.setItem('jellyfy_cached_liked_ids', JSON.stringify(ids));
-        localStorage.setItem('jellyfy_cached_liked_tracks', JSON.stringify(tracks));
+        if (data.version) {
+          localStorage.setItem('jellyfy_cached_liked_version', data.version);
+        }
         const likedPl = {
           id: -1,
           name: 'Любимые треки',
@@ -4711,6 +4732,9 @@ if (typeof window !== 'undefined') {
       const state = usePlayerStore.getState();
       if (event.type === 'state') {
         nativeHasMedia = Boolean(event.hasMedia);
+        if (typeof event.estimatedKbps === 'number' && event.estimatedKbps > 0) {
+          recordEstimatedBandwidthKbps(event.estimatedKbps);
+        }
         if (!event.hasMedia) {
           return;
         }
@@ -4784,6 +4808,7 @@ if (typeof window !== 'undefined') {
             isPlaying: Boolean(event.isPlaying),
           });
           onTrackPlaybackStart(nextTrack);
+          schedulePrepareUpcomingOnServer();
           savePlayerSessionState(usePlayerStore.getState(), true);
           useSyncStore.getState().sendPlaybackState({
             currentTime: 0,

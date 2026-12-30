@@ -22,9 +22,13 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.cache.CacheWriter
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.upstream.BandwidthMeter
+import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
 import androidx.media3.session.CommandButton
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
@@ -38,15 +42,22 @@ import com.jellyfy.android.R
 import okhttp3.Request
 import org.json.JSONArray
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 @OptIn(UnstableApi::class)
 class JellyfyPlaybackService : MediaSessionService() {
 
     private lateinit var player: ExoPlayer
+    private var bandwidthMeter: DefaultBandwidthMeter? = null
     private var mediaSession: MediaSession? = null
     private val dsp = NativeAudioDsp()
     private val mainHandler = Handler(Looper.getMainLooper())
     private val artworkExecutor = Executors.newSingleThreadExecutor()
+    private val preloadExecutor = Executors.newSingleThreadExecutor()
+    private val preloadGeneration = AtomicInteger(0)
+    private val activeCacheWriterRef = AtomicReference<CacheWriter?>(null)
+    private var pendingPreloadRunnable: Runnable? = null
 
     @Volatile
     private var userRequestedClose = false
@@ -55,10 +66,19 @@ class JellyfyPlaybackService : MediaSessionService() {
     private var isForegroundActive = false
 
     @Volatile
+    private var isCurrentTrackBufferHealthy = false
+
+    @Volatile
     private var cachedArtworkUrl: String = ""
 
     @Volatile
     private var cachedArtworkBitmap: Bitmap? = null
+
+    private val bandwidthListener = BandwidthMeter.EventListener { _, bytesTransferred, bitrateEstimate ->
+        if (bytesTransferred >= 16_384L && bitrateEstimate > 0L) {
+            AudioCacheHolder.updateEstimatedBitrate(bitrateEstimate)
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -84,9 +104,15 @@ class JellyfyPlaybackService : MediaSessionService() {
         val mediaSourceFactory = DefaultMediaSourceFactory(this)
             .setDataSourceFactory(AudioCacheHolder.buildDataSourceFactory(this))
 
+        val meter = DefaultBandwidthMeter.Builder(this).build().also {
+            it.addEventListener(mainHandler, bandwidthListener)
+            bandwidthMeter = it
+        }
+
         player = ExoPlayer.Builder(this)
             .setMediaSourceFactory(mediaSourceFactory)
             .setLoadControl(loadControl)
+            .setBandwidthMeter(meter)
             .setAudioAttributes(audioAttributes, /* handleAudioFocus = */ true)
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_NETWORK)
@@ -101,17 +127,23 @@ class JellyfyPlaybackService : MediaSessionService() {
                 if (isPlaying) {
                     userRequestedClose = false
                     dsp.attachToSession(player.audioSessionId)
+                    scheduleUpcomingPreload(delayMs = 2_500L)
                 }
                 refreshPersistentNotification(forceStartForeground = isPlaying)
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
+                isCurrentTrackBufferHealthy = playbackState == Player.STATE_READY
+                if (playbackState == Player.STATE_READY && player.playWhenReady) {
+                    scheduleUpcomingPreload(delayMs = 1_500L)
+                }
                 refreshPersistentNotification(forceStartForeground = false)
             }
 
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                 maybeLoadArtwork(mediaItem?.mediaMetadata?.artworkUri?.toString().orEmpty())
                 refreshPersistentNotification(forceStartForeground = false)
+                scheduleUpcomingPreload(delayMs = 2_000L)
             }
 
             override fun onMediaMetadataChanged(mediaMetadata: MediaMetadata) {
@@ -215,7 +247,11 @@ class JellyfyPlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        cancelActivePreload()
+        preloadExecutor.shutdownNow()
         artworkExecutor.shutdownNow()
+        bandwidthMeter?.removeEventListener(bandwidthListener)
+        bandwidthMeter = null
         dsp.release()
         mediaSession?.run {
             player.release()
@@ -223,6 +259,105 @@ class JellyfyPlaybackService : MediaSessionService() {
         }
         mediaSession = null
         super.onDestroy()
+    }
+
+    private fun cancelActivePreload() {
+        preloadGeneration.incrementAndGet()
+        pendingPreloadRunnable?.let { mainHandler.removeCallbacks(it) }
+        pendingPreloadRunnable = null
+        activeCacheWriterRef.getAndSet(null)?.let { writer ->
+            runCatching { writer.cancel() }
+        }
+    }
+
+    /**
+     * Preloads +1..+2 upcoming queue tracks directly into ExoPlayer's SimpleCache at the exact
+     * queue URL (zero quality downgrade) once the active track is ready, yielding immediately
+     * if the user skips tracks or closes playback.
+     */
+    private fun scheduleUpcomingPreload(delayMs: Long) {
+        if (userRequestedClose) return
+        val gen = preloadGeneration.incrementAndGet()
+        pendingPreloadRunnable?.let { mainHandler.removeCallbacks(it) }
+        activeCacheWriterRef.getAndSet(null)?.let { writer ->
+            runCatching { writer.cancel() }
+        }
+
+        val task = Runnable {
+            pendingPreloadRunnable = null
+            if (gen != preloadGeneration.get() || userRequestedClose) return@Runnable
+            if (!player.playWhenReady || player.mediaItemCount <= 1) return@Runnable
+
+            val curIdx = player.currentMediaItemIndex
+            if (curIdx < 0) return@Runnable
+
+            // Wait until the current track has buffered ahead before using WAN bandwidth for lookahead
+            val bufferedAheadMs = (player.bufferedPosition - player.currentPosition).coerceAtLeast(0L)
+            if (player.playbackState != Player.STATE_READY || (bufferedAheadMs < 8_000L && player.bufferedPercentage < 35)) {
+                if (gen == preloadGeneration.get()) {
+                    scheduleUpcomingPreload(delayMs = 2_000L)
+                }
+                return@Runnable
+            }
+
+            val candidates = ArrayList<Pair<Long, android.net.Uri>>(2)
+            val total = player.mediaItemCount
+            for (offset in 1..2) {
+                val targetIdx = when {
+                    curIdx + offset < total -> curIdx + offset
+                    player.repeatMode == Player.REPEAT_MODE_ALL && total > 1 -> (curIdx + offset) % total
+                    else -> -1
+                }
+                if (targetIdx < 0 || targetIdx == curIdx) continue
+                val item = player.getMediaItemAt(targetIdx)
+                val uri = item.localConfiguration?.uri ?: continue
+                val scheme = uri.scheme?.lowercase() ?: continue
+                if (scheme != "http" && scheme != "https") continue
+                val trackId = item.mediaId.toLongOrNull() ?: AudioCacheHolder.extractTrackIdFromUri(uri)
+                if (candidates.none { it.second == uri }) {
+                    candidates.add(trackId to uri)
+                }
+            }
+
+            if (candidates.isEmpty()) return@Runnable
+
+            preloadExecutor.execute {
+                val cache = AudioCacheHolder.getSimpleCache(applicationContext) ?: return@execute
+                for ((trackId, uri) in candidates) {
+                    if (gen != preloadGeneration.get() || userRequestedClose) break
+                    if (trackId > 0L && NativeOfflineStore.hasTrack(applicationContext, trackId)) {
+                        continue
+                    }
+                    val cacheKey = uri.toString()
+                    val alreadyCachedBytes = runCatching {
+                        cache.getCachedBytes(cacheKey, 0L, Long.MAX_VALUE)
+                    }.getOrDefault(0L)
+                    if (alreadyCachedBytes >= 256L * 1024L) {
+                        continue
+                    }
+
+                    val cacheDataSource = AudioCacheHolder.buildPreloadCacheDataSource(applicationContext)
+                        ?: break
+                    val dataSpec = DataSpec.Builder()
+                        .setUri(uri)
+                        .setKey(cacheKey)
+                        .build()
+                    val writer = CacheWriter(cacheDataSource, dataSpec, null, null)
+                    activeCacheWriterRef.set(writer)
+                    try {
+                        if (gen == preloadGeneration.get() && !userRequestedClose) {
+                            writer.cache()
+                        }
+                    } catch (_: Exception) {
+                        // Cancellation or transient network error — non-fatal
+                    } finally {
+                        activeCacheWriterRef.compareAndSet(writer, null)
+                    }
+                }
+            }
+        }
+        pendingPreloadRunnable = task
+        mainHandler.postDelayed(task, delayMs)
     }
 
     private fun ensureNotificationChannel() {
@@ -402,6 +537,7 @@ class JellyfyPlaybackService : MediaSessionService() {
 
     private fun stopPlaybackAndShutdown() {
         userRequestedClose = true
+        cancelActivePreload()
         runCatching {
             player.playWhenReady = false
             player.stop()
@@ -430,6 +566,9 @@ class JellyfyPlaybackService : MediaSessionService() {
         dsp.attachToSession(player.audioSessionId)
         maybeLoadArtwork(payload.items[safeStartIndex].artworkUrl)
         refreshPersistentNotification(forceStartForeground = true)
+        if (payload.autoPlay) {
+            scheduleUpcomingPreload(delayMs = 2_500L)
+        }
     }
 
     private fun handleUpdateQueue(json: String) {
@@ -482,6 +621,9 @@ class JellyfyPlaybackService : MediaSessionService() {
         }
         if (matchNewIdx + 1 < newItems.size) {
             player.addMediaItems(matchNewIdx + 1, newItems.subList(matchNewIdx + 1, newItems.size))
+        }
+        if (player.playWhenReady) {
+            scheduleUpcomingPreload(delayMs = 2_000L)
         }
     }
 

@@ -32,6 +32,7 @@ interface AuthState {
   login: (token: string, user: User) => void;
   logout: () => void;
   updateDisplayName: (displayName: string) => void;
+  hydrateUser: (user: User) => void;
   fetchMe: () => Promise<void>;
 }
 
@@ -73,6 +74,16 @@ export const useAuthStore = create<AuthState>((set, get) => {
         setCachedUser(nextUser);
         return { user: nextUser };
       });
+    },
+
+    hydrateUser: (user) => {
+      setCachedUser(user);
+      if (user?.settings) {
+        try {
+          usePlayerStore.getState().applyAccountSettings(user.settings);
+        } catch (_) {}
+      }
+      set({ user, isAuthenticated: true, isLoading: false });
     },
 
     fetchMe: async () => {

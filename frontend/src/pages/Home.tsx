@@ -9,6 +9,12 @@ import { usePlayerStore } from '../store/playerStore';
 import { useI18nStore, formatTrackCount } from '../store/i18nStore';
 import { useThemeStore } from '../store/themeStore';
 import { usePageRefresh } from '../utils/pullRefresh';
+import {
+  getDailyMixesCache,
+  getOfflinePlaylistData,
+  saveDailyMixesCache,
+  saveOfflinePlaylistData,
+} from '../utils/offline';
 
 interface HomeProps {
   playlists: Playlist[];
@@ -19,8 +25,6 @@ interface HomeProps {
   onOpenImport: () => void;
   onOpenLiked: () => void;
 }
-
-const DAILY_MIXES_CACHE_KEY = 'jellyfy_daily_mixes_cache';
 
 const ACCENT_STYLES: Record<string, { badgeBg: string; border: string; glow: string }> = {
   mauve: {
@@ -85,9 +89,35 @@ export const Home: React.FC<HomeProps> = React.memo(({
 
   const quickPlayPlaylist = async (e: React.MouseEvent, playlistId: number) => {
     e.stopPropagation();
+    const cached = getOfflinePlaylistData(playlistId);
+    if (cached && cached.tracks && cached.tracks.length > 0) {
+      // Zero-latency start from local IndexedDB cache, then silently sync in background
+      usePlayerStore.getState().playTrack(cached.tracks[0], cached.tracks, 0, playlistId);
+      const q = cached.version ? `?version=${encodeURIComponent(cached.version)}` : '';
+      apiRequest<{ upToDate?: boolean; version?: string; playlist?: Playlist; tracks?: Track[] }>(
+        `/playlists/${playlistId}${q}`,
+        { silentOffline: true }
+      )
+        .then((res) => {
+          if (!res.upToDate && res.tracks && res.tracks.length > 0) {
+            if (res.playlist) {
+              saveOfflinePlaylistData(res.playlist, res.tracks, false, res.version);
+            }
+            usePlayerStore.getState().updateQueueIfCurrent(playlistId, res.tracks);
+          }
+        })
+        .catch(() => {});
+      return;
+    }
+
     try {
-      const res = await apiRequest<{ tracks: Track[] }>(`/playlists/${playlistId}`);
+      const res = await apiRequest<{ playlist?: Playlist; tracks?: Track[]; version?: string }>(
+        `/playlists/${playlistId}`
+      );
       if (res.tracks && res.tracks.length > 0) {
+        if (res.playlist) {
+          saveOfflinePlaylistData(res.playlist, res.tracks, false, res.version);
+        }
         usePlayerStore.getState().playTrack(res.tracks[0], res.tracks, 0, playlistId);
       } else {
         onSelectPlaylist(playlistId);
@@ -96,14 +126,7 @@ export const Home: React.FC<HomeProps> = React.memo(({
       onSelectPlaylist(playlistId);
     }
   };
-  const [dailyMixes, setDailyMixes] = useState<Playlist[]>(() => {
-    try {
-      const raw = localStorage.getItem(DAILY_MIXES_CACHE_KEY);
-      return raw ? JSON.parse(raw) : [];
-    } catch {
-      return [];
-    }
-  });
+  const [dailyMixes, setDailyMixes] = useState<Playlist[]>(() => getDailyMixesCache());
   const [loadingMixes, setLoadingMixes] = useState(false);
   const [refreshingMixes, setRefreshingMixes] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -114,9 +137,7 @@ export const Home: React.FC<HomeProps> = React.memo(({
       const data = await apiRequest<{ mixes: Playlist[] }>('/daily-mixes', { silentOffline: true });
       if (data.mixes) {
         setDailyMixes(data.mixes);
-        try {
-          localStorage.setItem(DAILY_MIXES_CACHE_KEY, JSON.stringify(data.mixes));
-        } catch (_) {}
+        saveDailyMixesCache(data.mixes);
       }
     } catch (err) {
       console.warn('[Home] Could not fetch daily mixes (offline or error):', err);
@@ -126,7 +147,31 @@ export const Home: React.FC<HomeProps> = React.memo(({
   };
 
   useEffect(() => {
-    loadDailyMixes();
+    const onMixesUpdated = (e: any) => {
+      if (Array.isArray(e.detail)) {
+        setDailyMixes(e.detail);
+        setLoadingMixes(false);
+      }
+    };
+    const onIdbReady = () => {
+      const cached = getDailyMixesCache();
+      if (cached.length > 0) {
+        setDailyMixes((prev) => (prev.length === 0 ? cached : prev));
+      }
+    };
+    window.addEventListener('jellyfy:daily_mixes_updated', onMixesUpdated);
+    window.addEventListener('jellyfy:idb_ready', onIdbReady);
+
+    // Avoid redundant network request if /api/bootstrap just hydrated Daily Mixes within the last 5s
+    const lastBootstrapAt = Number((window as any).__jellyfyLastBootstrapAt || 0);
+    if (Date.now() - lastBootstrapAt > 5000 || dailyMixes.length === 0) {
+      loadDailyMixes();
+    }
+
+    return () => {
+      window.removeEventListener('jellyfy:daily_mixes_updated', onMixesUpdated);
+      window.removeEventListener('jellyfy:idb_ready', onIdbReady);
+    };
   }, []);
 
   usePageRefresh(() => loadDailyMixes(true));
@@ -157,9 +202,7 @@ export const Home: React.FC<HomeProps> = React.memo(({
       const data = await apiRequest<{ mixes: Playlist[] }>('/daily-mixes/refresh', { method: 'POST' });
       if (data.mixes) {
         setDailyMixes(data.mixes);
-        try {
-          localStorage.setItem(DAILY_MIXES_CACHE_KEY, JSON.stringify(data.mixes));
-        } catch (_) {}
+        saveDailyMixesCache(data.mixes);
         toast.success(
           t(
             'Daily Mixes updated and queued for pre-downloading!',

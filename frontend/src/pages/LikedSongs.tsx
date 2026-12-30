@@ -139,9 +139,8 @@ export const LikedSongs: React.FC<LikedSongsProps> = ({ onBack }) => {
       const loadedTracks = data.tracks || [];
       setTracks(loadedTracks);
       if (data.version) {
-        localStorage.setItem('jellyfy_cached_liked_version', data.version);
+        try { localStorage.setItem('jellyfy_cached_liked_version', data.version); } catch (_) {}
       }
-      localStorage.setItem(CACHED_LIKED_TRACKS_KEY, JSON.stringify(loadedTracks));
 
       // Synchronize playerStore's likedTrackIds so all UI components, buttons and context menus are in sync
       const ids = loadedTracks.map((t) => t.id);
@@ -299,9 +298,6 @@ export const LikedSongs: React.FC<LikedSongsProps> = ({ onBack }) => {
           return t;
         });
         if (changed) {
-          try {
-            localStorage.setItem(CACHED_LIKED_TRACKS_KEY, JSON.stringify(next));
-          } catch (_) {}
           const offline = getOfflinePlaylistData(LIKED_PLAYLIST_ID);
           if (offline) {
             saveOfflinePlaylistData(offline.playlist, next, false, offline.version);

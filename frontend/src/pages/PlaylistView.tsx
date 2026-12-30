@@ -86,11 +86,16 @@ export const PlaylistView: React.FC<PlaylistViewProps> = ({ playlistId, onBack, 
       const maxPos = baseTracks.reduce((max, t) => Math.max(max, t.position ?? -1), -1);
       const knownCount = baseTracks.length;
 
+      const isColdFetch = !forceFull && baseTracks.length === 0 && !currentVer;
       const params = new URLSearchParams();
       if (currentVer) params.append('version', currentVer);
       if (knownCount > 0 && currentVer) {
         params.append('knownCount', String(knownCount));
         params.append('knownMaxPos', String(maxPos));
+      }
+      if (isColdFetch) {
+        params.append('limit', '80');
+        params.append('offset', '0');
       }
 
       const queryString = params.toString() ? `?${params.toString()}` : '';
@@ -99,11 +104,16 @@ export const PlaylistView: React.FC<PlaylistViewProps> = ({ playlistId, onBack, 
       const data = await apiRequest<{
         upToDate?: boolean;
         delta?: boolean;
+        deltaDownloadedOnly?: boolean;
         version?: string;
         playlist: Playlist;
         tracks?: Track[];
         addedTracks?: Track[];
+        downloadedIds?: number[];
         activeJob?: any;
+        partial?: boolean;
+        hasMore?: boolean;
+        nextOffset?: number;
       }>(`/playlists/${targetId}${queryString}`, { silentOffline: true });
 
       // Ignore stale responses if user already switched to another playlist or a newer request started
@@ -132,6 +142,23 @@ export const PlaylistView: React.FC<PlaylistViewProps> = ({ playlistId, onBack, 
         return;
       }
 
+      if (data.deltaDownloadedOnly && Array.isArray(data.downloadedIds)) {
+        const dlSet = new Set<number>(data.downloadedIds);
+        const updatedTracks = baseTracks.map((tr) => ({
+          ...tr,
+          is_downloaded: dlSet.has(tr.id) ? 1 : 0,
+        }));
+        setPlaylist(data.playlist);
+        setTracks(updatedTracks);
+        setActiveJob(data.activeJob || null);
+        usePlayerStore.getState().updateQueueIfCurrent(targetId, updatedTracks);
+        saveOfflinePlaylistData(data.playlist, updatedTracks, false, data.version);
+        if (useOfflineStore.getState().isDownloaded(targetId)) {
+          useOfflineStore.getState().syncPlaylist(targetId, updatedTracks, data.playlist);
+        }
+        return;
+      }
+
       if (data.delta && data.addedTracks) {
         const existingIds = new Set(baseTracks.map((t) => t.id));
         const newTracks = data.addedTracks.filter((t) => !existingIds.has(t.id));
@@ -147,14 +174,49 @@ export const PlaylistView: React.FC<PlaylistViewProps> = ({ playlistId, onBack, 
         return;
       }
 
-      const nextTracks = data.tracks || [];
+      const firstBatch = data.tracks || [];
       setPlaylist(data.playlist);
-      setTracks(nextTracks);
+      setTracks(firstBatch);
       setActiveJob(data.activeJob || null);
-      usePlayerStore.getState().updateQueueIfCurrent(targetId, nextTracks);
-      saveOfflinePlaylistData(data.playlist, nextTracks, false, data.version);
+      setLoading(false);
+
+      // If this was a fast first-page cold load and more tracks exist, fetch the tail seamlessly in background
+      if (data.hasMore && typeof data.nextOffset === 'number') {
+        try {
+          const tail = await apiRequest<{
+            version?: string;
+            playlist?: Playlist;
+            tracks?: Track[];
+            activeJob?: any;
+          }>(`/playlists/${targetId}?offset=${data.nextOffset}&limit=5000`, { silentOffline: true });
+
+          if (activePlaylistIdRef.current !== targetId || requestSeqRef.current !== reqSeq) {
+            return;
+          }
+          const existingIds = new Set(firstBatch.map((tr) => tr.id));
+          const tailTracks = (tail.tracks || []).filter((tr) => !existingIds.has(tr.id));
+          const mergedTracks = [...firstBatch, ...tailTracks];
+          const finalPlaylist = tail.playlist || data.playlist;
+          const finalVersion = tail.version || data.version;
+
+          setPlaylist(finalPlaylist);
+          setTracks(mergedTracks);
+          if (tail.activeJob !== undefined) setActiveJob(tail.activeJob || null);
+          usePlayerStore.getState().updateQueueIfCurrent(targetId, mergedTracks);
+          saveOfflinePlaylistData(finalPlaylist, mergedTracks, false, finalVersion);
+          if (useOfflineStore.getState().isDownloaded(targetId)) {
+            useOfflineStore.getState().syncPlaylist(targetId, mergedTracks, finalPlaylist);
+          }
+        } catch (tailErr) {
+          console.warn('[PlaylistView] Failed to load remaining tracks page:', tailErr);
+        }
+        return;
+      }
+
+      usePlayerStore.getState().updateQueueIfCurrent(targetId, firstBatch);
+      saveOfflinePlaylistData(data.playlist, firstBatch, false, data.version);
       if (useOfflineStore.getState().isDownloaded(targetId)) {
-        useOfflineStore.getState().syncPlaylist(targetId, nextTracks, data.playlist);
+        useOfflineStore.getState().syncPlaylist(targetId, firstBatch, data.playlist);
       }
     } catch (e: any) {
       if (activePlaylistIdRef.current !== targetId || requestSeqRef.current !== reqSeq) {

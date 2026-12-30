@@ -27,7 +27,18 @@ import { useAndroidUpdateStore } from './store/androidUpdateStore';
 import { isNativeAndroidAudio } from './utils/nativeAudioBridge';
 import { toast } from './store/toastStore';
 import { useSyncStore } from './store/syncStore';
-import { getAllOfflinePlaylists, getAllPlaylistsCache, saveAllPlaylistsCache } from './utils/offline';
+import {
+  getAllOfflinePlaylists,
+  getAllPlaylistsCache,
+  getAllPlaylistsVersion,
+  getDailyMixesVersion,
+  getOfflinePlaylistData,
+  saveAllPlaylistsCache,
+  saveDailyMixesCache,
+  saveOfflinePlaylistData,
+} from './utils/offline';
+import { getToken, setToken } from './api/client';
+import { Track, User } from './types';
 import { shouldAvoidBackgroundOfflineSync } from './utils/networkQuality';
 import { drainOutbox } from './utils/outbox';
 import { checkAndApplyPwaUpdateIfIdle } from './utils/pwaUpdate';
@@ -182,7 +193,9 @@ export const App: React.FC = () => {
       toast.info(String(msg ?? ''));
     };
 
-    fetchMe();
+    if (!getToken()) {
+      fetchMe();
+    }
     useOfflineStore.getState().loadDownloaded();
     const initTab = getInitialTab();
     if (!window.history.state) {
@@ -332,12 +345,104 @@ export const App: React.FC = () => {
     }
   };
 
+  const runBootstrap = async () => {
+    if (!getToken()) return;
+    try {
+      const playlistsVersion = getAllPlaylistsCache().length > 0 ? getAllPlaylistsVersion() : '';
+      const cachedLikes = getOfflinePlaylistData(-1);
+      const likesVersion =
+        cachedLikes && cachedLikes.tracks.length > 0
+          ? (localStorage.getItem('jellyfy_cached_liked_version') || cachedLikes.version || '')
+          : '';
+      const dailyMixesVersion = getDailyMixesVersion();
+
+      const data = await apiRequest<{
+        user?: User;
+        trashCount?: number;
+        playlists?: { upToDate?: boolean; version?: string; items?: Playlist[] };
+        likes?: { upToDate?: boolean; version?: string; tracks?: Track[] };
+        dailyMixes?: { upToDate?: boolean; version?: string; items?: Playlist[] };
+      }>('/bootstrap', {
+        method: 'POST',
+        body: JSON.stringify({ playlistsVersion, likesVersion, dailyMixesVersion }),
+        silentOffline: true,
+        timeoutMs: 15000,
+      });
+
+      if (data.user) {
+        useAuthStore.getState().hydrateUser(data.user);
+      }
+
+      if (typeof data.trashCount === 'number') {
+        setTrashCount(data.trashCount);
+      }
+
+      if (data.playlists) {
+        if (!data.playlists.upToDate && Array.isArray(data.playlists.items)) {
+          setPlaylists(data.playlists.items);
+          saveAllPlaylistsCache(data.playlists.items, data.playlists.version);
+        } else if (data.playlists.version) {
+          try { localStorage.setItem('jellyfy_all_playlists_version', data.playlists.version); } catch {}
+        }
+      }
+
+      if (data.likes) {
+        if (!data.likes.upToDate && Array.isArray(data.likes.tracks)) {
+          const likedTracks = data.likes.tracks;
+          const pendingNegIds = usePlayerStore.getState().likedTrackIds.filter((id) => id < 0);
+          const ids = Array.from(new Set([...likedTracks.map((trItem) => trItem.id), ...pendingNegIds]));
+          usePlayerStore.setState({ likedTrackIds: ids });
+          try {
+            localStorage.setItem('jellyfy_liked_ids', JSON.stringify(ids));
+            localStorage.setItem('jellyfy_cached_liked_ids', JSON.stringify(ids));
+            if (data.likes.version) {
+              localStorage.setItem('jellyfy_cached_liked_version', data.likes.version);
+            }
+          } catch {}
+          const likedPl: Playlist = {
+            id: -1,
+            name: 'Любимые треки',
+            description: 'Ваша медиатека сохраненных композиций',
+            created_at: new Date().toISOString(),
+            track_count: likedTracks.length,
+          };
+          saveOfflinePlaylistData(likedPl, likedTracks, false, data.likes.version);
+          if (useOfflineStore.getState().isDownloaded(-1) && likedTracks.length > 0) {
+            useOfflineStore.getState().syncPlaylist(-1, likedTracks, likedPl);
+          }
+        }
+      }
+
+      if (data.dailyMixes) {
+        if (!data.dailyMixes.upToDate && Array.isArray(data.dailyMixes.items)) {
+          saveDailyMixesCache(data.dailyMixes.items, data.dailyMixes.version);
+          window.dispatchEvent(
+            new CustomEvent('jellyfy:daily_mixes_updated', { detail: data.dailyMixes.items })
+          );
+        }
+        (window as any).__jellyfyLastBootstrapAt = Date.now();
+      }
+    } catch (err: any) {
+      if (err?.status === 401) {
+        setToken(null);
+        useAuthStore.getState().logout();
+        return;
+      }
+      // Graceful fallback to individual cached/offline paths
+      fetchMe();
+      const cached = getAllPlaylistsCache();
+      if (cached && cached.length > 0) {
+        setPlaylists(cached);
+      } else {
+        setPlaylists(getAllOfflinePlaylists());
+      }
+    }
+  };
+
   useEffect(() => {
     const handleOnline = () => {
       setIsOnline(true);
-      fetchMe();
-      loadPlaylists();
-      usePlayerStore.getState().loadLikes();
+      runBootstrap();
       if (!shouldAvoidBackgroundOfflineSync()) {
         useOfflineStore.getState().syncAllDownloadedPlaylists();
       }
@@ -354,12 +459,21 @@ export const App: React.FC = () => {
       }
     };
 
+    const handleIdbReady = () => {
+      const cached = getAllPlaylistsCache();
+      if (cached.length > 0) {
+        setPlaylists((prev) => (prev.length === 0 ? cached : prev));
+      }
+    };
+
     window.addEventListener('online', handleOnline);
     window.addEventListener('offline', handleOffline);
+    window.addEventListener('jellyfy:idb_ready', handleIdbReady);
     document.addEventListener('visibilitychange', handleVisibilityChange);
     return () => {
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
+      window.removeEventListener('jellyfy:idb_ready', handleIdbReady);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
   }, []);
@@ -372,13 +486,20 @@ export const App: React.FC = () => {
     } catch (_) {}
   };
 
-  const loadPlaylists = async () => {
+  const loadPlaylists = async (forceFull = false) => {
     if (!isAuthenticated) return;
     try {
-      const data = await apiRequest<{ playlists: Playlist[] }>('/playlists', { silentOffline: true });
-      const list = data.playlists || [];
-      setPlaylists(list);
-      saveAllPlaylistsCache(list);
+      const cachedList = getAllPlaylistsCache();
+      const ver = !forceFull && cachedList.length > 0 ? getAllPlaylistsVersion() : '';
+      const data = await apiRequest<{ upToDate?: boolean; version?: string; playlists?: Playlist[] }>(
+        ver ? `/playlists?version=${encodeURIComponent(ver)}` : '/playlists',
+        { silentOffline: true }
+      );
+      if (!data.upToDate) {
+        const list = data.playlists || [];
+        setPlaylists(list);
+        saveAllPlaylistsCache(list, data.version);
+      }
     } catch (e) {
       console.warn('[App] Failed to load playlists from network, loading offline cache:', e);
       const cached = getAllPlaylistsCache();
@@ -393,12 +514,11 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     if (isAuthenticated) {
-      loadPlaylists();
-      usePlayerStore.getState().loadLikes();
+      runBootstrap();
     }
 
     const handlePlaylistsRefresh = () => {
-      loadPlaylists();
+      loadPlaylists(true);
     };
     window.addEventListener('jellyfy:track_blacklisted', handlePlaylistsRefresh);
     window.addEventListener('jellyfy:playlists_updated', handlePlaylistsRefresh);
@@ -445,9 +565,7 @@ export const App: React.FC = () => {
 
     await Promise.allSettled([
       drainOutbox().catch(() => {}),
-      fetchMe(),
-      loadPlaylists(),
-      usePlayerStore.getState().loadLikes(),
+      runBootstrap(),
       runRegisteredPageRefreshes(),
     ]);
   };

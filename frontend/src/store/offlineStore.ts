@@ -19,11 +19,13 @@ import {
   isTrackCached,
   markPlaylistDownloaded,
   addCachedTrackId,
+  getOfflinePlaylistData,
 } from '../utils/offline';
 import { apiRequest } from '../api/client';
 import { toast } from './toastStore';
 import { tr, td } from './i18nStore';
-import { isRemoteStreamPriorityActive } from '../utils/networkQuality';
+import { isRemoteStreamPriorityActive, getOfflineDownloadConcurrency } from '../utils/networkQuality';
+import { supportsNativeOfflineStorage } from '../utils/nativeAudioBridge';
 
 export interface OfflineJobProgress {
   inProgress: boolean;
@@ -68,35 +70,43 @@ async function runQueueWorker(playlistId: number, tracks: Track[], playlist?: Pl
 
     useOfflineStore.getState().updateProgress(playlistId, done, total);
 
-    for (let i = 0; i < missingTracks.length; i++) {
-      if (abortController.signal.aborted) {
-        break;
-      }
+    const concurrency = Math.max(1, Math.min(3, getOfflineDownloadConcurrency()));
+    let cursor = 0;
 
-      // Yield bandwidth to active remote playback while it is buffering or starting up (up to 15s max)
-      let waitedMs = 0;
-      while (isRemoteStreamPriorityActive() && !abortController.signal.aborted && waitedMs < 15000) {
-        await new Promise((r) => setTimeout(r, 1000));
-        waitedMs += 1000;
-      }
-      if (abortController.signal.aborted) {
-        break;
-      }
+    const worker = async () => {
+      while (!abortController.signal.aborted) {
+        const idx = cursor++;
+        if (idx >= missingTracks.length) break;
 
-      const track = missingTracks[i];
-      const alreadyCached = await isTrackCached(track.id);
-      if (alreadyCached) {
-        done = Math.min(total, done + 1);
+        // Yield bandwidth to active remote playback while it is buffering or starting up (up to 15s max)
+        let waitedMs = 0;
+        while (isRemoteStreamPriorityActive() && !abortController.signal.aborted && waitedMs < 15000) {
+          await new Promise((r) => setTimeout(r, 1000));
+          waitedMs += 1000;
+        }
+        if (abortController.signal.aborted) {
+          break;
+        }
+
+        const track = missingTracks[idx];
+        const alreadyCached = await isTrackCached(track.id);
+        if (alreadyCached) {
+          done = Math.min(total, done + 1);
+          useOfflineStore.getState().updateProgress(playlistId, done, total);
+          continue;
+        }
+
+        const ok = await cacheTrackOffline(track, 30000, abortController.signal);
+        if (ok) {
+          done = Math.min(total, done + 1);
+        }
         useOfflineStore.getState().updateProgress(playlistId, done, total);
-        continue;
       }
+    };
 
-      const ok = await cacheTrackOffline(track, 30000, abortController.signal);
-      if (ok) {
-        done = Math.min(total, done + 1);
-      }
-      useOfflineStore.getState().updateProgress(playlistId, done, total);
-    }
+    await Promise.all(
+      Array.from({ length: Math.min(concurrency, missingTracks.length) }, () => worker())
+    );
 
     if (!abortController.signal.aborted) {
       markPlaylistDownloaded(playlistId);
@@ -205,22 +215,24 @@ export const useOfflineStore = create<OfflineStoreState>((set, get) => ({
       },
     }));
 
-    // 4. Try standard Background Fetch API for ONLY the missing tracks
-    const usedBgFetch = await tryStartBackgroundFetch(playlistId, missingTracks, playlist?.name);
-    if (usedBgFetch) {
-      queue[playlistId].usedBackgroundFetch = true;
-      saveDownloadQueue(queue);
-    }
+    // 4. Try standard Background Fetch API (Web/PWA only; Android APK uses native permanent offline storage)
+    if (!supportsNativeOfflineStorage()) {
+      const usedBgFetch = await tryStartBackgroundFetch(playlistId, missingTracks, playlist?.name);
+      if (usedBgFetch) {
+        queue[playlistId].usedBackgroundFetch = true;
+        saveDownloadQueue(queue);
+      }
 
-    // 5. Run coordinated queue worker in main thread (only delegating to SW if tab is hidden)
-    if (typeof document !== 'undefined' && document.visibilityState === 'hidden' && navigator.serviceWorker?.controller) {
-      navigator.serviceWorker.controller.postMessage({
-        type: 'CACHE_TRACKS_IN_BACKGROUND',
-        playlistId,
-        tracks: missingTracks,
-        initialDone: cachedCount,
-        totalTracks: validTracks.length,
-      });
+      // 5. Run coordinated queue worker in main thread (only delegating to SW if tab is hidden)
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden' && navigator.serviceWorker?.controller) {
+        navigator.serviceWorker.controller.postMessage({
+          type: 'CACHE_TRACKS_IN_BACKGROUND',
+          playlistId,
+          tracks: missingTracks,
+          initialDone: cachedCount,
+          totalTracks: validTracks.length,
+        });
+      }
     }
 
     runQueueWorker(playlistId, validTracks, playlist);
@@ -370,23 +382,36 @@ export const useOfflineStore = create<OfflineStoreState>((set, get) => ({
       for (const pId of downloadedIds) {
         try {
           if (pId === -1) {
-            const data = await apiRequest<{ tracks: Track[] }>('/likes', { silentOffline: true });
-            if (data.tracks && data.tracks.length > 0) {
+            const cachedLikes = getOfflinePlaylistData(-1);
+            const cachedVer = localStorage.getItem('jellyfy_cached_liked_version') || cachedLikes?.version || '';
+            const data = await apiRequest<{ upToDate?: boolean; version?: string; tracks?: Track[] }>(
+              cachedVer ? `/likes?version=${encodeURIComponent(cachedVer)}` : '/likes',
+              { silentOffline: true }
+            );
+            const likedTracks = data.upToDate ? (cachedLikes?.tracks || []) : (data.tracks || []);
+            if (!data.upToDate && data.version) {
+              try { localStorage.setItem('jellyfy_cached_liked_version', data.version); } catch {}
+            }
+            if (likedTracks.length > 0) {
               const likedPl: Playlist = {
                 id: -1,
                 name: 'Любимые треки',
                 description: 'Ваша медиатека сохраненных композиций',
-                track_count: data.tracks.length,
+                track_count: likedTracks.length,
                 created_at: new Date().toISOString(),
               };
-              await get().syncPlaylist(-1, data.tracks, likedPl);
+              await get().syncPlaylist(-1, likedTracks, likedPl);
             }
           } else {
-            const data = await apiRequest<{ playlist: Playlist; tracks: Track[] }>(`/playlists/${pId}`, {
-              silentOffline: true,
-            });
-            if (data.tracks && data.tracks.length > 0) {
-              await get().syncPlaylist(pId, data.tracks, data.playlist);
+            const cachedPl = getOfflinePlaylistData(pId);
+            const cachedVer = cachedPl?.version && (cachedPl.tracks?.length || 0) > 0 ? cachedPl.version : '';
+            const data = await apiRequest<{ upToDate?: boolean; version?: string; playlist: Playlist; tracks?: Track[] }>(
+              cachedVer ? `/playlists/${pId}?version=${encodeURIComponent(cachedVer)}` : `/playlists/${pId}`,
+              { silentOffline: true }
+            );
+            const plTracks = data.upToDate ? (cachedPl?.tracks || []) : (data.tracks || []);
+            if (plTracks.length > 0) {
+              await get().syncPlaylist(pId, plTracks, data.playlist || cachedPl?.playlist);
             }
           }
         } catch (err) {

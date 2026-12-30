@@ -50,14 +50,18 @@ import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.MoreExecutors
+import com.jellyfy.android.audio.AudioCacheHolder
 import com.jellyfy.android.audio.JellyfyPlaybackService
+import com.jellyfy.android.audio.NativeOfflineStore
 import com.jellyfy.android.bridge.JellyfyJsBridge
 import com.jellyfy.android.bridge.NativeAudioBridgeHandler
 import com.jellyfy.android.update.ApkUpdater
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import org.json.JSONArray
 import org.json.JSONObject
 
 @OptIn(UnstableApi::class)
@@ -500,6 +504,10 @@ class MainActivity : AppCompatActivity(), NativeAudioBridgeHandler {
             put("currentIndex", c.currentMediaItemIndex.coerceAtLeast(0))
             put("trackId", trackId)
             put("repeatMode", repeatStr)
+            val estKbps = AudioCacheHolder.getEstimatedBitrateKbps()
+            if (estKbps > 0) {
+                put("estimatedKbps", estKbps)
+            }
         }
         emitJsEvent(payload)
     }
@@ -714,6 +722,77 @@ class MainActivity : AppCompatActivity(), NativeAudioBridgeHandler {
             }
             apkUpdater.cancelDownload()
         }
+    }
+
+    override fun onBridgeCacheOfflineTrack(
+        requestId: String,
+        trackId: Long,
+        streamUrl: String,
+        token: String
+    ) {
+        runOnUiThread {
+            val currentUrl = webView.url?.let { runCatching { Uri.parse(it) }.getOrNull() }
+            if (currentUrl == null || !isAllowedServerOrigin(currentUrl)) {
+                emitJsEvent(JSONObject().apply {
+                    put("type", "offlineTrackResult")
+                    put("requestId", requestId)
+                    put("trackId", trackId)
+                    put("ok", false)
+                })
+                return@runOnUiThread
+            }
+            lifecycleScope.launch(Dispatchers.IO) {
+                val ok = NativeOfflineStore.downloadTrack(
+                    context = applicationContext,
+                    requestId = requestId,
+                    trackId = trackId,
+                    streamUrl = streamUrl,
+                    token = token,
+                    isAllowedOrigin = { uri -> isAllowedServerOrigin(uri) }
+                )
+                emitJsEvent(JSONObject().apply {
+                    put("type", "offlineTrackResult")
+                    put("requestId", requestId)
+                    put("trackId", trackId)
+                    put("ok", ok)
+                })
+            }
+        }
+    }
+
+    override fun onBridgeCancelOfflineTrack(requestId: String) {
+        NativeOfflineStore.cancelDownload(requestId)
+    }
+
+    override fun onBridgeRemoveOfflineTrack(trackId: Long) {
+        runOnUiThread {
+            val currentUrl = webView.url?.let { runCatching { Uri.parse(it) }.getOrNull() }
+            if (currentUrl == null || !isAllowedServerOrigin(currentUrl)) return@runOnUiThread
+            lifecycleScope.launch(Dispatchers.IO) {
+                NativeOfflineStore.removeTrack(applicationContext, trackId)
+            }
+        }
+    }
+
+    override fun onBridgeClearOfflineTracks() {
+        runOnUiThread {
+            val currentUrl = webView.url?.let { runCatching { Uri.parse(it) }.getOrNull() }
+            if (currentUrl == null || !isAllowedServerOrigin(currentUrl)) return@runOnUiThread
+            lifecycleScope.launch(Dispatchers.IO) {
+                NativeOfflineStore.clearAll(applicationContext)
+            }
+        }
+    }
+
+    override fun onBridgeIsTrackCachedOffline(trackId: Long): Boolean {
+        return NativeOfflineStore.hasTrack(applicationContext, trackId)
+    }
+
+    override fun onBridgeGetOfflineCachedTrackIds(): String {
+        val ids = NativeOfflineStore.getCachedTrackIds(applicationContext)
+        val arr = JSONArray()
+        for (id in ids) arr.put(id)
+        return arr.toString()
     }
 
     // === Server URL Management ===

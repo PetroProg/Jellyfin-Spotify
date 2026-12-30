@@ -29,6 +29,7 @@ export interface NativeStateEvent {
   currentIndex: number;
   trackId: number;
   repeatMode?: RepeatMode;
+  estimatedKbps?: number;
 }
 
 export interface NativeTrackChangedEvent {
@@ -68,12 +69,20 @@ export interface NativeUpdateStateEvent {
   message?: string;
 }
 
+export interface NativeOfflineTrackResultEvent {
+  type: 'offlineTrackResult';
+  requestId: string;
+  trackId: number;
+  ok: boolean;
+}
+
 export type NativeAudioEvent =
   | NativeStateEvent
   | NativeTrackChangedEvent
   | NativeQueueEndedEvent
   | NativeErrorEvent
-  | NativeUpdateStateEvent;
+  | NativeUpdateStateEvent
+  | NativeOfflineTrackResultEvent;
 
 interface JellyfyNativeAudioInterface {
   isAvailable(): boolean;
@@ -97,6 +106,12 @@ interface JellyfyNativeAudioInterface {
   canInstallPackages?(): boolean;
   installUpdate?(payloadJson: string): void;
   cancelUpdateDownload?(): void;
+  cacheOfflineTrack?(requestId: string, trackId: number, streamUrl: string, token: string): void;
+  cancelOfflineTrack?(requestId: string): void;
+  removeOfflineTrack?(trackId: number): void;
+  clearOfflineTracks?(): void;
+  isTrackCachedOffline?(trackId: number): boolean;
+  getOfflineCachedTrackIds?(): string;
 }
 
 declare global {
@@ -382,34 +397,154 @@ export function nativeCancelUpdateDownload(): void {
   }
 }
 
+export function supportsNativeOfflineStorage(): boolean {
+  if (!isNativeAndroidAudio()) return false;
+  try {
+    const bridge = window.JellyfyNativeAudio;
+    return Boolean(
+      bridge &&
+        typeof bridge.cacheOfflineTrack === 'function' &&
+        typeof bridge.isTrackCachedOffline === 'function'
+    );
+  } catch {
+    return false;
+  }
+}
+
+const pendingOfflineRequests = new Map<string, (ok: boolean) => void>();
+let offlineReqSeq = 0;
+
+export function nativeIsTrackCachedOffline(trackId: number): boolean {
+  if (!supportsNativeOfflineStorage() || !trackId || trackId <= 0) return false;
+  try {
+    return Boolean(window.JellyfyNativeAudio!.isTrackCachedOffline!(trackId));
+  } catch {
+    return false;
+  }
+}
+
+export function nativeGetOfflineCachedIds(): number[] {
+  if (!supportsNativeOfflineStorage()) return [];
+  try {
+    const raw = window.JellyfyNativeAudio!.getOfflineCachedTrackIds?.() || '[]';
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.map(Number).filter((n) => Number.isInteger(n) && n > 0) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function nativeRemoveOfflineTrack(trackId: number): void {
+  if (!supportsNativeOfflineStorage() || !trackId || trackId <= 0) return;
+  try {
+    window.JellyfyNativeAudio!.removeOfflineTrack?.(trackId);
+  } catch (err) {
+    console.warn('[NativeAudio] removeOfflineTrack failed:', err);
+  }
+}
+
+export function nativeClearOfflineTracks(): void {
+  if (!supportsNativeOfflineStorage()) return;
+  try {
+    window.JellyfyNativeAudio!.clearOfflineTracks?.();
+  } catch (err) {
+    console.warn('[NativeAudio] clearOfflineTracks failed:', err);
+  }
+}
+
+export function nativeCacheOfflineTrack(
+  trackId: number,
+  relativeOrAbsoluteUrl: string,
+  timeoutMs = 45000,
+  signal?: AbortSignal
+): Promise<boolean> {
+  if (!supportsNativeOfflineStorage() || !trackId || trackId <= 0) {
+    return Promise.resolve(false);
+  }
+  if (signal?.aborted) {
+    return Promise.resolve(false);
+  }
+
+  ensureNativeEventDispatcher();
+
+  const requestId = `off_${Date.now()}_${++offlineReqSeq}`;
+  const absoluteUrl = toAbsoluteUrl(relativeOrAbsoluteUrl);
+  const token = getToken() || '';
+
+  return new Promise<boolean>((resolve) => {
+    let settled = false;
+    const finish = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      pendingOfflineRequests.delete(requestId);
+      if (signal) signal.removeEventListener('abort', onAbort);
+      resolve(ok);
+    };
+
+    const onAbort = () => {
+      try {
+        window.JellyfyNativeAudio?.cancelOfflineTrack?.(requestId);
+      } catch {}
+      finish(false);
+    };
+
+    const timer = setTimeout(() => {
+      try {
+        window.JellyfyNativeAudio?.cancelOfflineTrack?.(requestId);
+      } catch {}
+      finish(false);
+    }, timeoutMs);
+
+    if (signal) {
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+
+    pendingOfflineRequests.set(requestId, finish);
+    try {
+      window.JellyfyNativeAudio!.cacheOfflineTrack!(requestId, trackId, absoluteUrl, token);
+    } catch (err) {
+      console.warn('[NativeAudio] cacheOfflineTrack failed:', err);
+      finish(false);
+    }
+  });
+}
+
 const nativeEventListeners = new Set<(event: NativeAudioEvent) => void>();
 let nativeDispatcherAttached = false;
+
+function ensureNativeEventDispatcher(): void {
+  if (typeof window === 'undefined' || nativeDispatcherAttached) return;
+  nativeDispatcherAttached = true;
+  window.__jellyfyNativeEvent = (raw: NativeAudioEvent | string) => {
+    try {
+      const parsed: NativeAudioEvent =
+        typeof raw === 'string' ? JSON.parse(raw) : raw;
+      if (parsed && typeof parsed.type === 'string') {
+        if (parsed.type === 'offlineTrackResult') {
+          const cb = pendingOfflineRequests.get(parsed.requestId);
+          if (cb) cb(Boolean(parsed.ok));
+        }
+        nativeEventListeners.forEach((listener) => {
+          try {
+            listener(parsed);
+          } catch (err) {
+            console.warn('[NativeAudio] Listener threw error:', err);
+          }
+        });
+      }
+    } catch (err) {
+      console.warn('[NativeAudio] Failed to parse event:', err);
+    }
+  };
+}
 
 export function registerNativeAudioListener(
   handler: (event: NativeAudioEvent) => void
 ): () => void {
   if (typeof window === 'undefined') return () => {};
   nativeEventListeners.add(handler);
-  if (!nativeDispatcherAttached) {
-    nativeDispatcherAttached = true;
-    window.__jellyfyNativeEvent = (raw: NativeAudioEvent | string) => {
-      try {
-        const parsed: NativeAudioEvent =
-          typeof raw === 'string' ? JSON.parse(raw) : raw;
-        if (parsed && typeof parsed.type === 'string') {
-          nativeEventListeners.forEach((listener) => {
-            try {
-              listener(parsed);
-            } catch (err) {
-              console.warn('[NativeAudio] Listener threw error:', err);
-            }
-          });
-        }
-      } catch (err) {
-        console.warn('[NativeAudio] Failed to parse event:', err);
-      }
-    };
-  }
+  ensureNativeEventDispatcher();
   return () => {
     nativeEventListeners.delete(handler);
   };

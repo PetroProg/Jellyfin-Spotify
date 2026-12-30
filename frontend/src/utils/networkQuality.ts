@@ -79,6 +79,22 @@ export function recordTransferSample(bytes: number, durationMs: number): void {
   ewmaKbps = ewmaKbps === null ? sampleKbps : ewmaKbps * (1 - EWMA_ALPHA) + sampleKbps * EWMA_ALPHA;
 }
 
+export function recordEstimatedBandwidthKbps(kbps: number): void {
+  if (!Number.isFinite(kbps) || kbps < 32 || kbps > 200_000) return;
+  const clamped = Math.max(32, Math.min(100_000, kbps));
+  ewmaKbps = ewmaKbps === null ? clamped : ewmaKbps * (1 - EWMA_ALPHA) + clamped * EWMA_ALPHA;
+}
+
+export function getOfflineDownloadConcurrency(): number {
+  if (isLocalLanHost()) return 3;
+  const { saveData, effectiveType } = getNetworkConnectionInfo();
+  if (saveData || effectiveType === 'slow-2g' || effectiveType === '2g') return 1;
+  if (effectiveType === '3g') return 2;
+  const measured = getMeasuredThroughputKbps();
+  if (measured !== null && measured < 1200) return 2;
+  return 3;
+}
+
 export function getMeasuredThroughputKbps(): number | null {
   return ewmaKbps !== null ? Math.round(ewmaKbps) : null;
 }

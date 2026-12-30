@@ -527,6 +527,141 @@ server.get('/api/auth/me', { preHandler: [(server as any).authenticate] }, async
   return { user: { ...user, is_admin: isAdminUser(user), settings } };
 });
 
+// Unified cold-start bootstrap endpoint: replaces 5 sequential/parallel startup RTTs with 1 RTT
+server.post('/api/bootstrap', { preHandler: [(server as any).authenticate] }, async (req: any, reply: any) => {
+  const userId = req.user.id;
+  const limitCheck = consumeRateLimit('bootstrap:' + userId, 30, 60000);
+  if (limitCheck.blocked) {
+    return reply.status(429).send({ error: `Слишком много запросов. Подождите ${limitCheck.retryAfterSec || 60} сек.` });
+  }
+
+  const body = req.body || {};
+  const clientPlaylistsVersion = typeof body.playlistsVersion === 'string' ? body.playlistsVersion : '';
+  const clientLikesVersion = typeof body.likesVersion === 'string' ? body.likesVersion : '';
+  const clientDailyMixesVersion = typeof body.dailyMixesVersion === 'string' ? body.dailyMixesVersion : '';
+
+  const userRow: any = db.prepare('SELECT id, username, display_name, created_at FROM users WHERE id = ?').get(userId);
+  if (!userRow) {
+    return reply.status(401).send({ error: 'Пользователь не найден или сессия недействительна' });
+  }
+  const settings = getUserSettings(userId);
+  const user = { ...userRow, is_admin: isAdminUser(userRow), settings };
+
+  // 1. Playlists list + version check
+  const blVer = getUserBlacklistVersion(userId);
+  const rawPlaylists: any[] = db.prepare(`
+    SELECT p.*, COUNT(pt.track_id) as track_count, COALESCE(MAX(pt.position), 0) as max_pos, COALESCE(MAX(pt.added_at), '') as max_added
+    FROM playlists p
+    LEFT JOIN playlist_tracks pt ON p.id = pt.playlist_id
+    WHERE p.user_id = ?
+      AND p.deleted_at IS NULL
+      AND COALESCE(p.is_daily_mix, 0) = 0
+      AND LOWER(p.name) NOT LIKE '%daily mix%'
+      AND LOWER(p.name) NOT LIKE '%микс дня%'
+      AND LOWER(p.name) NOT LIKE '%ежедневный микс%'
+    GROUP BY p.id
+    ORDER BY p.created_at DESC
+  `).all(userId);
+
+  const mappedPlaylists = rawPlaylists.map((p) => ({
+    ...p,
+    version: `v_${p.id}_${p.track_count || 0}_${p.max_pos || 0}_${p.max_added || ''}_${p.name}_${p.cover_url || ''}_${blVer}`,
+  }));
+  const listSeed = `playlists:${userId}:${blVer}:${mappedPlaylists
+    .map((p) => `${p.version}|${p.description || ''}|${p.created_at || ''}`)
+    .join(';')}`;
+  const playlistsVersion = `v_pl_${crypto.createHash('sha256').update(listSeed).digest('hex').slice(0, 20)}`;
+
+  const playlistsPayload =
+    clientPlaylistsVersion && clientPlaylistsVersion === playlistsVersion
+      ? { upToDate: true, version: playlistsVersion }
+      : { upToDate: false, version: playlistsVersion, items: mappedPlaylists };
+
+  // 2. Trash count
+  purgeExpiredTrashedPlaylists(userId);
+  const trashCountRow: any = db.prepare(`
+    SELECT COUNT(*) as cnt
+    FROM playlists
+    WHERE user_id = ? AND deleted_at IS NOT NULL AND COALESCE(is_daily_mix, 0) = 0
+  `).get(userId);
+  const trashCount = Number(trashCountRow?.cnt) || 0;
+
+  // 3. Liked songs + version check (skip full tracks scan if up to date)
+  const likeStats: any = db.prepare(`
+    SELECT COUNT(*) as count,
+           COALESCE(MAX(lt.created_at), '') as maxAdded,
+           COALESCE(TOTAL(lt.track_id), 0) as idSum,
+           COALESCE(SUM(CASE WHEN t.file_path IS NOT NULL AND t.file_path != '' THEN 1 ELSE 0 END), 0) as dlCount
+    FROM liked_tracks lt
+    JOIN tracks t ON lt.track_id = t.id
+    WHERE lt.user_id = ?
+  `).get(userId);
+  const likesVersion = `v_likes_${userId}_${Number(likeStats?.count) || 0}_${Math.round(Number(likeStats?.idSum) || 0)}_${String(likeStats?.maxAdded || '')}_${blVer}_${Number(likeStats?.dlCount) || 0}`;
+
+  let likesPayload: any;
+  if (clientLikesVersion && clientLikesVersion === likesVersion) {
+    likesPayload = { upToDate: true, version: likesVersion };
+  } else {
+    const rawLikes: any[] = db.prepare(`
+      SELECT t.id, t.spotify_id, t.title, t.artist, t.album, t.duration_ms, t.cover_url, lt.created_at as added_at,
+             CASE WHEN t.file_path IS NOT NULL AND t.file_path != '' THEN 1 ELSE 0 END as is_downloaded
+      FROM liked_tracks lt
+      JOIN tracks t ON lt.track_id = t.id
+      WHERE lt.user_id = ?
+      ORDER BY lt.created_at DESC
+    `).all(userId) as any[];
+    const validLikes = filterBlacklistedTracksForUser(userId, rawLikes);
+    likesPayload = { upToDate: false, version: likesVersion, tracks: validLikes };
+  }
+
+  // 4. Daily Mixes (best-effort; never fails whole bootstrap if generation throws)
+  let dailyMixesPayload: any = { upToDate: true, version: clientDailyMixesVersion || '' };
+  try {
+    const clientTz = validateClientTimezone(req.headers['x-timezone']);
+    if (clientTz) {
+      try {
+        db.prepare('UPDATE users SET timezone = ? WHERE id = ? AND (timezone IS NULL OR timezone != ?)').run(
+          clientTz,
+          userId,
+          clientTz
+        );
+      } catch (_) {}
+    }
+    const mixes = await getOrGenerateDailyMixes(userId, false, clientTz);
+    const dmSeed = `daily_mixes:${userId}:${mixes
+      .map((m: any) =>
+        [
+          m.id,
+          m.name || '',
+          m.cover_url || '',
+          m.track_count || 0,
+          m.daily_mix_date || '',
+          m.activeJob?.id || '',
+          m.activeJob?.status || '',
+          m.activeJob?.downloaded_tracks || 0,
+          m.activeJob?.total_tracks || 0,
+          m.activeJob?.current_track || '',
+        ].join('|')
+      )
+      .join(';')}`;
+    const dailyMixesVersion = `v_dm_${crypto.createHash('sha256').update(dmSeed).digest('hex').slice(0, 20)}`;
+    dailyMixesPayload =
+      clientDailyMixesVersion && clientDailyMixesVersion === dailyMixesVersion
+        ? { upToDate: true, version: dailyMixesVersion }
+        : { upToDate: false, version: dailyMixesVersion, items: mixes };
+  } catch (dmErr: any) {
+    console.warn('[Bootstrap] Daily mixes skipped:', dmErr?.message || dmErr);
+  }
+
+  return {
+    user,
+    trashCount,
+    playlists: playlistsPayload,
+    likes: likesPayload,
+    dailyMixes: dailyMixesPayload,
+  };
+});
+
 server.get('/api/user/settings', { preHandler: [(server as any).authenticate] }, async (req: any) => {
   const settings = getUserSettings(req.user.id);
   return { settings };
@@ -2143,6 +2278,12 @@ server.get('/api/playlists/:id', { preHandler: [(server as any).authenticate] },
   const clientVersion = req.query.version;
   const knownCount = req.query.knownCount !== undefined ? Number(req.query.knownCount) : -1;
   const knownMaxPos = req.query.knownMaxPos !== undefined ? Number(req.query.knownMaxPos) : -1;
+  const hasPagination = req.query.limit !== undefined || req.query.offset !== undefined;
+  const pageOffset = hasPagination ? Math.max(0, Math.floor(Number(req.query.offset) || 0)) : 0;
+  const pageLimit =
+    req.query.limit !== undefined
+      ? Math.max(1, Math.min(500, Math.floor(Number(req.query.limit) || 80)))
+      : 5000;
 
   const activeJob: any = db.prepare(`
     SELECT * FROM download_jobs
@@ -2159,13 +2300,13 @@ server.get('/api/playlists/:id', { preHandler: [(server as any).authenticate] },
   }
 
   // If client already has latest version: 0ms instant response without querying tracks table
-  if (clientVersion && clientVersion === currentVersion) {
+  if (!hasPagination && clientVersion && clientVersion === currentVersion) {
     return { upToDate: true, version: currentVersion, playlist, activeJob: activeJob || null };
   }
 
-  // For full requests without ?version= (e.g. Quick Play, background sync, cold HTTP cache),
+  // For full requests without ?version= or pagination (e.g. Quick Play, background sync, cold HTTP cache),
   // emit ETag and return 304 Not Modified before scanning the tracks table
-  if (!clientVersion) {
+  if (!clientVersion && !hasPagination) {
     const jobSig = activeJob
       ? `${activeJob.id}|${activeJob.status || ''}|${activeJob.downloaded_tracks || 0}|${activeJob.total_tracks || 0}|${activeJob.current_track || ''}|${activeJob.error || ''}`
       : 'nojob';
@@ -2175,8 +2316,29 @@ server.get('/api/playlists/:id', { preHandler: [(server as any).authenticate] },
     }
   }
 
+  // Delta download-status check: only is_downloaded flags changed while track list is identical
+  if (!hasPagination && clientVersion && knownCount === currentCount && currentCount > 0) {
+    const clientBase = String(clientVersion).slice(0, String(clientVersion).lastIndexOf('_'));
+    const currentBase = currentVersion.slice(0, currentVersion.lastIndexOf('_'));
+    if (clientBase && clientBase === currentBase) {
+      const dlRows: any[] = db.prepare(`
+        SELECT pt.track_id as id
+        FROM playlist_tracks pt
+        JOIN tracks t ON pt.track_id = t.id
+        WHERE pt.playlist_id = ? AND t.file_path IS NOT NULL AND t.file_path != ''
+      `).all(playlistId) as any[];
+      return {
+        deltaDownloadedOnly: true,
+        version: currentVersion,
+        playlist,
+        downloadedIds: dlRows.map((r) => Number(r.id)),
+        activeJob: activeJob || null,
+      };
+    }
+  }
+
   // Delta append check: if tracks were strictly appended after knownMaxPos
-  if (knownCount > 0 && knownMaxPos >= 0 && currentCount > knownCount && currentMaxPos > knownMaxPos) {
+  if (!hasPagination && knownCount > 0 && knownMaxPos >= 0 && currentCount > knownCount && currentMaxPos > knownMaxPos) {
     const minPosRow: any = db.prepare(`
       SELECT MIN(position) as minPos, COUNT(*) as appendedCount
       FROM playlist_tracks WHERE playlist_id = ? AND position > ?
@@ -2201,6 +2363,35 @@ server.get('/api/playlists/:id', { preHandler: [(server as any).authenticate] },
         activeJob: activeJob || null
       };
     }
+  }
+
+  // Paginated fetch (fast first-page load for cold large playlists)
+  if (hasPagination) {
+    const rawPage: any[] = db.prepare(`
+      SELECT t.id, t.spotify_id, t.title, t.artist, t.album, t.duration_ms, t.cover_url, pt.added_at, pt.position,
+             CASE WHEN t.file_path IS NOT NULL AND t.file_path != '' THEN 1 ELSE 0 END as is_downloaded
+      FROM playlist_tracks pt
+      JOIN tracks t ON pt.track_id = t.id
+      WHERE pt.playlist_id = ?
+      ORDER BY pt.position ASC
+      LIMIT ? OFFSET ?
+    `).all(playlistId, pageLimit, pageOffset) as any[];
+
+    const validPage = filterBlacklistedTracksForUser(req.user.id, rawPage);
+    const nextOffset = pageOffset + rawPage.length;
+    const hasMore = nextOffset < currentCount;
+
+    return {
+      version: currentVersion,
+      playlist,
+      tracks: validPage,
+      activeJob: activeJob || null,
+      partial: pageOffset > 0 || hasMore,
+      offset: pageOffset,
+      totalCount: currentCount,
+      hasMore,
+      nextOffset,
+    };
   }
 
   // Full fetch: single batch query for tracks + 1 query for blacklist filtering

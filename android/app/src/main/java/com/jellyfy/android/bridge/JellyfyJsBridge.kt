@@ -22,6 +22,12 @@ interface NativeAudioBridgeHandler {
     fun onBridgeCanInstallPackages(): Boolean
     fun onBridgeInstallUpdate(payloadJson: String)
     fun onBridgeCancelUpdateDownload()
+    fun onBridgeCacheOfflineTrack(requestId: String, trackId: Long, streamUrl: String, token: String)
+    fun onBridgeCancelOfflineTrack(requestId: String)
+    fun onBridgeRemoveOfflineTrack(trackId: Long)
+    fun onBridgeClearOfflineTracks()
+    fun onBridgeIsTrackCachedOffline(trackId: Long): Boolean
+    fun onBridgeGetOfflineCachedTrackIds(): String
 }
 
 class JellyfyJsBridge(
@@ -124,5 +130,35 @@ class JellyfyJsBridge(
     @JavascriptInterface
     fun cancelUpdateDownload() {
         handler.onBridgeCancelUpdateDownload()
+    }
+
+    @JavascriptInterface
+    fun cacheOfflineTrack(requestId: String, trackId: Long, streamUrl: String, token: String) {
+        handler.onBridgeCacheOfflineTrack(requestId, trackId, streamUrl, token)
+    }
+
+    @JavascriptInterface
+    fun cancelOfflineTrack(requestId: String) {
+        handler.onBridgeCancelOfflineTrack(requestId)
+    }
+
+    @JavascriptInterface
+    fun removeOfflineTrack(trackId: Long) {
+        handler.onBridgeRemoveOfflineTrack(trackId)
+    }
+
+    @JavascriptInterface
+    fun clearOfflineTracks() {
+        handler.onBridgeClearOfflineTracks()
+    }
+
+    @JavascriptInterface
+    fun isTrackCachedOffline(trackId: Long): Boolean {
+        return handler.onBridgeIsTrackCachedOffline(trackId)
+    }
+
+    @JavascriptInterface
+    fun getOfflineCachedTrackIds(): String {
+        return handler.onBridgeGetOfflineCachedTrackIds()
     }
 }
