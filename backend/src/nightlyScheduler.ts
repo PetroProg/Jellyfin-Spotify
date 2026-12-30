@@ -1,12 +1,16 @@
+import fs from 'fs';
 import { db } from './db';
 import { getOrGenerateDailyMixes, getTodayDateKey, getLocalTimeParts } from './dailyMix';
 import { isUserOnline, isUserPlayingMusic, isAnyUserPlayingMusic } from './sync';
-import { upgradeSingleTrackFile, getUpgradeProgress } from './downloader';
+import { upgradeSingleTrackFile, getUpgradeProgress, isPathInsideMusicDir } from './downloader';
 import { purgeExpiredTrashedPlaylists } from './playlistTrash';
+import { enqueueWarmupTracks } from './transcoder';
 
 let schedulerInterval: NodeJS.Timeout | null = null;
 let isJobRunning = false;
 let lastNightlyHealerDate: string | null = null;
+let warmedDailyMixDate: string | null = null;
+const warmedDailyMixTrackIds = new Set<number>();
 
 interface UserNightlyConfig {
   id: number;
@@ -113,6 +117,11 @@ export async function checkAndRunNightlyMixes(): Promise<void> {
       lastNightlyHealerDate = todayDate;
       await checkAndRunNightlyQualityHealer(15);
     }
+
+    // Pre-warm remote Opus 160k (transparent high) transcode cache for Daily Mix tracks during night idle window
+    if (serverHour >= 2 && serverHour <= 6 && !isAnyUserPlayingMusic()) {
+      await warmDailyMixTranscodeCache(60);
+    }
   } catch (err: any) {
     console.error('[Nightly Scheduler Error]:', err.message || err);
   } finally {
@@ -163,6 +172,81 @@ export async function checkAndRunNightlyQualityHealer(maxTracksPerNight = 15): P
   }
   console.log(`[Nightly Quality Healer] Finished tonight: healed ${healed}/${candidates.length} tracks to 320 kbps studio quality.`);
   return healed;
+}
+
+/**
+ * Low-priority nightly pre-warming of Daily Mix tracks into the server transcode cache
+ * at transparent high quality (Opus 160k) so remote playback starts from disk cache (0ms CPU).
+ * Yields immediately to any active live stream.
+ */
+export async function warmDailyMixTranscodeCache(maxTracksPerPass = 60): Promise<number> {
+  if (isAnyUserPlayingMusic()) {
+    return 0;
+  }
+
+  const todayDate = new Date().toISOString().slice(0, 10);
+  if (warmedDailyMixDate !== todayDate) {
+    warmedDailyMixDate = todayDate;
+    warmedDailyMixTrackIds.clear();
+  }
+
+  const rows = db.prepare(`
+    SELECT t.id, t.file_path
+    FROM tracks t
+    JOIN playlist_tracks pt ON pt.track_id = t.id
+    JOIN playlists p ON p.id = pt.playlist_id
+    WHERE p.is_daily_mix = 1
+      AND p.deleted_at IS NULL
+      AND t.file_path IS NOT NULL
+      AND t.file_path != ''
+    GROUP BY t.id
+    ORDER BY MAX(p.daily_mix_date) DESC, MIN(pt.position) ASC
+    LIMIT ?
+  `).all(Math.max(10, maxTracksPerPass * 2)) as Array<{ id: number; file_path: string }>;
+
+  const entries: Array<{
+    trackId: number;
+    sourcePath: string;
+    sourceMtimeMs: number;
+    quality: 'high';
+    format: 'ogg';
+  }> = [];
+
+  for (const row of rows) {
+    if (entries.length >= maxTracksPerPass) break;
+    const trackId = Number(row.id);
+    if (!trackId || warmedDailyMixTrackIds.has(trackId)) continue;
+    const fp = String(row.file_path || '');
+    if (!fp || !isPathInsideMusicDir(fp)) continue;
+
+    try {
+      const st = await fs.promises.stat(fp);
+      if (st.isFile() && st.size > 1024) {
+        entries.push({
+          trackId,
+          sourcePath: fp,
+          sourceMtimeMs: st.mtimeMs,
+          quality: 'high',
+          format: 'ogg',
+        });
+      }
+    } catch (_) {}
+  }
+
+  if (entries.length === 0) {
+    return 0;
+  }
+
+  const result = await enqueueWarmupTracks(entries, { prepend: false });
+  for (const id of result.cached) warmedDailyMixTrackIds.add(id);
+  for (const id of result.queued) warmedDailyMixTrackIds.add(id);
+
+  if (result.queued.length > 0) {
+    console.log(
+      `[Nightly Warmup] Queued ${result.queued.length} Daily Mix track(s) for remote transcode cache (${result.cached.length} already cached).`
+    );
+  }
+  return result.queued.length;
 }
 
 /**

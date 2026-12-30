@@ -98,6 +98,7 @@ import {
   ensureTranscodedFile,
   streamAndCacheTranscode,
   enqueuePrepareTracks,
+  enqueueWarmupTracks,
   touchCacheFile,
   getTranscodeCacheStats,
   StreamQuality,
@@ -1235,6 +1236,32 @@ server.get('/api/stream/:trackId', { config: { compress: false } }, async (req: 
   const stripId3 = req.query?.stripId3 === '1';
   const durationSec = Math.max(0, Math.round((Number(track.duration_ms) || 0) / 1000));
 
+  const rawRangeHeader = req.headers.range ? String(req.headers.range).trim() : '';
+  const initialRangeMatch = rawRangeHeader.match(/bytes=(\d+)-/);
+  const initialRangeStart = initialRangeMatch ? parseInt(initialRangeMatch[1], 10) : 0;
+  const initialProbeMatch = rawRangeHeader.match(/^bytes=0-(\d+)$/);
+  const isInitialSmallProbe = Boolean(initialProbeMatch && parseInt(initialProbeMatch[1], 10) < 65536);
+
+  if (!isPartialStream && initialRangeStart === 0 && !isInitialSmallProbe) {
+    const streamUserId = extractOptionalUserId(req);
+    if (quality === 'original') {
+      if (streamUserId) {
+        updateUserPlaybackContext(streamUserId, {
+          lastRemoteQuality: undefined,
+          lastRemoteFormat: undefined,
+        });
+      }
+    } else {
+      if (streamUserId) {
+        updateUserPlaybackContext(streamUserId, {
+          lastRemoteQuality: quality,
+          lastRemoteFormat: format,
+        });
+      }
+      scheduleStreamLookaheadWarmup(trackId, quality, format, streamUserId);
+    }
+  }
+
   // Adaptive transcoded stream for remote connections (excludes partial downloads)
   if (!isPartialStream && quality !== 'original') {
     const contentType = getTranscodeContentType(format);
@@ -1385,7 +1412,7 @@ server.post('/api/stream/prepare', { preHandler: [(server as any).authenticate] 
     const id = Number(val);
     if (Number.isInteger(id) && id > 0 && !ids.includes(id)) {
       ids.push(id);
-      if (ids.length >= 4) break;
+      if (ids.length >= 6) break;
     }
   }
   if (ids.length === 0) {
@@ -1460,6 +1487,25 @@ server.get('/api/daily-mixes', { preHandler: [(server as any).authenticate] }, a
       } catch (_) {}
     }
     const mixes = await getOrGenerateDailyMixes(req.user.id, false, clientTz);
+    const etagSeed = `daily_mixes:${req.user.id}:${mixes
+      .map((m: any) =>
+        [
+          m.id,
+          m.name || '',
+          m.cover_url || '',
+          m.track_count || 0,
+          m.daily_mix_date || '',
+          m.activeJob?.id || '',
+          m.activeJob?.status || '',
+          m.activeJob?.downloaded_tracks || 0,
+          m.activeJob?.total_tracks || 0,
+          m.activeJob?.current_track || '',
+        ].join('|')
+      )
+      .join(';')}`;
+    if (applyJsonEtagAndCheck304(req, reply, etagSeed)) {
+      return reply;
+    }
     return { mixes };
   } catch (err: any) {
     console.error('[Daily Mixes Error]:', err);
@@ -1613,8 +1659,261 @@ function getUserBlacklistVersion(userId: number): string {
   }
 }
 
+function computeWeakEtag(seed: string): string {
+  const hash = crypto.createHash('sha256').update(seed).digest('hex').slice(0, 24);
+  return `W/"${hash}"`;
+}
+
+function isIfNoneMatchHit(req: FastifyRequest, etag: string): boolean {
+  const raw = req.headers['if-none-match'];
+  if (!raw || typeof raw !== 'string') return false;
+  const normalize = (tag: string) => tag.trim().replace(/^W\//i, '').replace(/^"|"$/g, '');
+  const target = normalize(etag);
+  return raw.split(',').some((part) => {
+    const trimmed = part.trim();
+    return trimmed === '*' || normalize(trimmed) === target;
+  });
+}
+
+function applyJsonEtagAndCheck304(req: FastifyRequest, reply: FastifyReply, seed: string): boolean {
+  const etag = computeWeakEtag(seed);
+  reply.header('ETag', etag);
+  reply.header('Cache-Control', 'private, no-cache');
+  reply.header('Vary', 'Authorization, Accept-Encoding');
+  if (isIfNoneMatchHit(req, etag)) {
+    reply.status(304).send();
+    return true;
+  }
+  return false;
+}
+
+interface UserPlaybackContext {
+  lastPlaylistId?: number;
+  lastLiked?: boolean;
+  lastRemoteQuality?: Exclude<StreamQuality, 'original'>;
+  lastRemoteFormat?: StreamFormat;
+  updatedAt: number;
+}
+const MAX_USER_CONTEXT_ENTRIES = 200;
+const recentUserContext = new Map<number, UserPlaybackContext>();
+
+function updateUserPlaybackContext(userId: number, patch: Partial<UserPlaybackContext>): UserPlaybackContext {
+  const prev = recentUserContext.get(userId) || { updatedAt: Date.now() };
+  const next: UserPlaybackContext = { ...prev, ...patch, updatedAt: Date.now() };
+  recentUserContext.delete(userId);
+  recentUserContext.set(userId, next);
+  if (recentUserContext.size > MAX_USER_CONTEXT_ENTRIES) {
+    const oldestKey = recentUserContext.keys().next().value;
+    if (oldestKey !== undefined) recentUserContext.delete(oldestKey);
+  }
+  return next;
+}
+
+function extractOptionalUserId(req: any): number | null {
+  try {
+    const auth = req.headers?.authorization;
+    if (!auth || typeof auth !== 'string' || !auth.startsWith('Bearer ')) return null;
+    const token = auth.slice(7).trim();
+    if (!token) return null;
+    const decoded: any = (server as any).jwt.verify(token);
+    const uid = Number(decoded?.id);
+    return Number.isInteger(uid) && uid > 0 ? uid : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+async function warmupTracksByIds(
+  trackIds: number[],
+  quality: Exclude<StreamQuality, 'original'>,
+  format: StreamFormat,
+  prepend = true
+): Promise<void> {
+  if (!trackIds.length) return;
+  const uniqueIds = Array.from(new Set(trackIds.filter((id) => Number.isInteger(id) && id > 0))).slice(0, 6);
+  if (uniqueIds.length === 0) return;
+
+  const placeholders = uniqueIds.map(() => '?').join(',');
+  const rows = db.prepare(`SELECT id, file_path FROM tracks WHERE id IN (${placeholders})`).all(...uniqueIds) as any[];
+  const byId = new Map<number, string>();
+  for (const r of rows) {
+    if (r?.id && r?.file_path) byId.set(Number(r.id), String(r.file_path));
+  }
+
+  const entries: Array<{
+    trackId: number;
+    sourcePath: string;
+    sourceMtimeMs: number;
+    quality: Exclude<StreamQuality, 'original'>;
+    format: StreamFormat;
+  }> = [];
+
+  for (const id of uniqueIds) {
+    const fp = byId.get(id);
+    if (!fp || !isPathInsideMusicDir(fp)) continue;
+    try {
+      const st = await fs.promises.stat(fp);
+      if (st.isFile() && st.size > 1024) {
+        entries.push({
+          trackId: id,
+          sourcePath: fp,
+          sourceMtimeMs: st.mtimeMs,
+          quality,
+          format,
+        });
+      }
+    } catch (_) {}
+  }
+
+  if (entries.length > 0) {
+    await enqueueWarmupTracks(entries, { prepend });
+  }
+}
+
+function schedulePlaylistHeadWarmup(
+  playlistId: number,
+  quality: Exclude<StreamQuality, 'original'>,
+  format: StreamFormat,
+  limit = 2
+): void {
+  setImmediate(() => {
+    try {
+      const rows: any[] = db.prepare(`
+        SELECT pt.track_id as id
+        FROM playlist_tracks pt
+        JOIN tracks t ON t.id = pt.track_id
+        WHERE pt.playlist_id = ?
+          AND t.file_path IS NOT NULL AND t.file_path != ''
+        ORDER BY pt.position ASC
+        LIMIT ?
+      `).all(playlistId, limit) as any[];
+      const ids = rows.map((r) => Number(r.id)).filter((id) => id > 0);
+      if (ids.length > 0) {
+        warmupTracksByIds(ids, quality, format, true).catch(() => {});
+      }
+    } catch (_) {}
+  });
+}
+
+function scheduleLikesHeadWarmup(
+  userId: number,
+  quality: Exclude<StreamQuality, 'original'>,
+  format: StreamFormat,
+  limit = 2
+): void {
+  setImmediate(() => {
+    try {
+      const rows: any[] = db.prepare(`
+        SELECT lt.track_id as id
+        FROM liked_tracks lt
+        JOIN tracks t ON t.id = lt.track_id
+        WHERE lt.user_id = ?
+          AND t.file_path IS NOT NULL AND t.file_path != ''
+        ORDER BY lt.created_at DESC
+        LIMIT ?
+      `).all(userId, limit) as any[];
+      const ids = rows.map((r) => Number(r.id)).filter((id) => id > 0);
+      if (ids.length > 0) {
+        warmupTracksByIds(ids, quality, format, true).catch(() => {});
+      }
+    } catch (_) {}
+  });
+}
+
+function scheduleStreamLookaheadWarmup(
+  trackId: number,
+  quality: StreamQuality,
+  format: StreamFormat,
+  userId: number | null
+): void {
+  if (quality === 'original') return;
+  setImmediate(() => {
+    try {
+      let nextIds: number[] = [];
+      const ctx = userId ? recentUserContext.get(userId) : undefined;
+
+      if (ctx?.lastLiked && userId) {
+        const curRow: any = db.prepare(
+          'SELECT created_at FROM liked_tracks WHERE user_id = ? AND track_id = ?'
+        ).get(userId, trackId);
+        if (curRow?.created_at) {
+          const rows: any[] = db.prepare(`
+            SELECT lt.track_id as id
+            FROM liked_tracks lt
+            JOIN tracks t ON t.id = lt.track_id
+            WHERE lt.user_id = ?
+              AND lt.track_id != ?
+              AND lt.created_at <= ?
+              AND t.file_path IS NOT NULL AND t.file_path != ''
+            ORDER BY lt.created_at DESC, lt.track_id DESC
+            LIMIT 2
+          `).all(userId, trackId, curRow.created_at) as any[];
+          nextIds = rows.map((r) => Number(r.id)).filter((id) => id > 0);
+        }
+      }
+
+      if (nextIds.length === 0 && ctx?.lastPlaylistId) {
+        const posRow: any = db.prepare(
+          'SELECT position FROM playlist_tracks WHERE playlist_id = ? AND track_id = ?'
+        ).get(ctx.lastPlaylistId, trackId);
+        if (posRow !== undefined && posRow !== null) {
+          const rows: any[] = db.prepare(`
+            SELECT pt.track_id as id
+            FROM playlist_tracks pt
+            JOIN tracks t ON t.id = pt.track_id
+            WHERE pt.playlist_id = ?
+              AND pt.position > ?
+              AND t.file_path IS NOT NULL AND t.file_path != ''
+            ORDER BY pt.position ASC
+            LIMIT 2
+          `).all(ctx.lastPlaylistId, Number(posRow.position)) as any[];
+          nextIds = rows.map((r) => Number(r.id)).filter((id) => id > 0);
+        }
+      }
+
+      if (nextIds.length === 0) {
+        const membership: any = userId
+          ? db.prepare(`
+              SELECT pt.playlist_id, pt.position
+              FROM playlist_tracks pt
+              JOIN playlists p ON p.id = pt.playlist_id
+              WHERE pt.track_id = ? AND p.user_id = ? AND p.deleted_at IS NULL
+              ORDER BY p.is_daily_mix DESC, pt.added_at DESC
+              LIMIT 1
+            `).get(trackId, userId)
+          : db.prepare(`
+              SELECT pt.playlist_id, pt.position
+              FROM playlist_tracks pt
+              JOIN playlists p ON p.id = pt.playlist_id
+              WHERE pt.track_id = ? AND p.deleted_at IS NULL
+              ORDER BY pt.added_at DESC
+              LIMIT 1
+            `).get(trackId);
+
+        if (membership?.playlist_id) {
+          const rows: any[] = db.prepare(`
+            SELECT pt.track_id as id
+            FROM playlist_tracks pt
+            JOIN tracks t ON t.id = pt.track_id
+            WHERE pt.playlist_id = ?
+              AND pt.position > ?
+              AND t.file_path IS NOT NULL AND t.file_path != ''
+            ORDER BY pt.position ASC
+            LIMIT 2
+          `).all(Number(membership.playlist_id), Number(membership.position)) as any[];
+          nextIds = rows.map((r) => Number(r.id)).filter((id) => id > 0);
+        }
+      }
+
+      if (nextIds.length > 0) {
+        warmupTracksByIds(nextIds, quality, format, true).catch(() => {});
+      }
+    } catch (_) {}
+  });
+}
+
 // ----------------- PLAYLISTS -----------------
-server.get('/api/playlists', { preHandler: [(server as any).authenticate] }, async (req: any) => {
+server.get('/api/playlists', { preHandler: [(server as any).authenticate] }, async (req: any, reply: any) => {
   const blVer = getUserBlacklistVersion(req.user.id);
   const rawPlaylists: any[] = db.prepare(`
     SELECT p.*, COUNT(pt.track_id) as track_count, COALESCE(MAX(pt.position), 0) as max_pos, COALESCE(MAX(pt.added_at), '') as max_added
@@ -1635,7 +1934,20 @@ server.get('/api/playlists', { preHandler: [(server as any).authenticate] }, asy
     version: `v_${p.id}_${p.track_count || 0}_${p.max_pos || 0}_${p.max_added || ''}_${p.name}_${p.cover_url || ''}_${blVer}`
   }));
 
-  return { playlists };
+  const listSeed = `playlists:${req.user.id}:${blVer}:${playlists
+    .map((p) => `${p.version}|${p.description || ''}|${p.created_at || ''}`)
+    .join(';')}`;
+  const listVersion = `v_pl_${crypto.createHash('sha256').update(listSeed).digest('hex').slice(0, 20)}`;
+
+  if (req.query?.version && req.query.version === listVersion) {
+    return { upToDate: true, version: listVersion };
+  }
+
+  if (!req.query?.version && applyJsonEtagAndCheck304(req, reply, listSeed)) {
+    return reply;
+  }
+
+  return { version: listVersion, playlists };
 });
 
 server.post('/api/playlists', { preHandler: [(server as any).authenticate] }, async (req: any, reply: any) => {
@@ -1838,9 +2150,29 @@ server.get('/api/playlists/:id', { preHandler: [(server as any).authenticate] },
     ORDER BY created_at DESC LIMIT 1
   `).get(playlistId);
 
+  const userCtx = updateUserPlaybackContext(req.user.id, {
+    lastPlaylistId: playlistId,
+    lastLiked: false,
+  });
+  if (userCtx.lastRemoteQuality && userCtx.lastRemoteFormat) {
+    schedulePlaylistHeadWarmup(playlistId, userCtx.lastRemoteQuality, userCtx.lastRemoteFormat, 2);
+  }
+
   // If client already has latest version: 0ms instant response without querying tracks table
   if (clientVersion && clientVersion === currentVersion) {
     return { upToDate: true, version: currentVersion, playlist, activeJob: activeJob || null };
+  }
+
+  // For full requests without ?version= (e.g. Quick Play, background sync, cold HTTP cache),
+  // emit ETag and return 304 Not Modified before scanning the tracks table
+  if (!clientVersion) {
+    const jobSig = activeJob
+      ? `${activeJob.id}|${activeJob.status || ''}|${activeJob.downloaded_tracks || 0}|${activeJob.total_tracks || 0}|${activeJob.current_track || ''}|${activeJob.error || ''}`
+      : 'nojob';
+    const plSeed = `pl:${req.user.id}:${currentVersion}:${playlist.description || ''}:${jobSig}`;
+    if (applyJsonEtagAndCheck304(req, reply, plSeed)) {
+      return reply;
+    }
   }
 
   // Delta append check: if tracks were strictly appended after knownMaxPos
@@ -3265,7 +3597,7 @@ server.get('/api/downloads/scheduler/status', { preHandler: [(server as any).aut
 });
 
 // ----------------- LIKES -----------------
-server.get('/api/likes', { preHandler: [(server as any).authenticate] }, async (req: any) => {
+server.get('/api/likes', { preHandler: [(server as any).authenticate] }, async (req: any, reply: any) => {
   const blVer = getUserBlacklistVersion(req.user.id);
   const stats: any = db.prepare(`
     SELECT COUNT(*) as count,
@@ -3283,8 +3615,24 @@ server.get('/api/likes', { preHandler: [(server as any).authenticate] }, async (
   const dlCount = Number(stats?.dlCount) || 0;
   const currentVersion = `v_likes_${req.user.id}_${currentCount}_${idSum}_${currentMaxAdded}_${blVer}_${dlCount}`;
 
+  // Only switch playback context to Liked Songs when explicitly opened with ?version= (LikedSongs view)
+  // or when no playlist was opened in the last 10 seconds (avoids background App.tsx loadLikes() clobbering active playlist)
+  const prevCtx = recentUserContext.get(req.user.id);
+  const playlistOpenedRecently =
+    Boolean(prevCtx?.lastPlaylistId) && !prevCtx?.lastLiked && Date.now() - (prevCtx?.updatedAt || 0) < 10_000;
+  const userCtx = !playlistOpenedRecently || Boolean(req.query?.version)
+    ? updateUserPlaybackContext(req.user.id, { lastLiked: true })
+    : prevCtx;
+  if (userCtx?.lastRemoteQuality && userCtx?.lastRemoteFormat) {
+    scheduleLikesHeadWarmup(req.user.id, userCtx.lastRemoteQuality, userCtx.lastRemoteFormat, 2);
+  }
+
   if (req.query.version && req.query.version === currentVersion) {
     return { upToDate: true, version: currentVersion };
+  }
+
+  if (!req.query.version && applyJsonEtagAndCheck304(req, reply, currentVersion)) {
+    return reply;
   }
 
   const rawTracks: any[] = db.prepare(`

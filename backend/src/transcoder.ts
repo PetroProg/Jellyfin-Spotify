@@ -31,7 +31,8 @@ const FORMAT_CONTENT_TYPES: Record<StreamFormat, string> = {
 const FFMPEG_TIMEOUT_MS = 45_000;
 const MAX_LIVE_CONCURRENT = 4;
 const MAX_BG_CONCURRENT = 1;
-const MAX_PREPARE_QUEUE = 4;
+const MAX_PREPARE_QUEUE = 6;
+const MAX_WARMUP_QUEUE = 80;
 const ABANDON_GRACE_MS = 200;
 const MAX_PENDING_WRITE_BYTES = 2 * 1024 * 1024;
 const READER_CHUNK_BYTES = 64 * 1024;
@@ -41,7 +42,7 @@ export const TRANSCODE_CACHE_DIR = path.resolve(
   process.env.TRANSCODE_CACHE_DIR || path.join(dbDir, 'transcode-cache')
 );
 const MAX_CACHE_BYTES =
-  Math.max(64, Number(process.env.TRANSCODE_CACHE_MAX_MB) || 1024) * 1024 * 1024;
+  Math.max(64, Math.min(32768, Number(process.env.TRANSCODE_CACHE_MAX_MB) || 4096)) * 1024 * 1024;
 
 export function parseStreamQuality(raw: unknown): StreamQuality {
   if (typeof raw === 'string' && ALLOWED_QUALITIES.has(raw as StreamQuality)) {
@@ -289,6 +290,7 @@ interface ActiveJob {
   quality: Exclude<StreamQuality, 'original'>;
   format: StreamFormat;
   priority: 'live' | 'bg';
+  bgSource: 'prepare' | 'warmup';
   createdAt: number;
   tmpPath: string;
   finalPath: string;
@@ -314,6 +316,7 @@ let activeLiveTranscodes = 0;
 let activeBgTranscodes = 0;
 let latestLiveKey: string | null = null;
 let prepareQueue: PrepareQueueItem[] = [];
+let warmupQueue: PrepareQueueItem[] = [];
 let isPreparePumpRunning = false;
 
 export function canStartLiveTranscode(): boolean {
@@ -359,7 +362,8 @@ function startDecoupledJob(
   sourceMtimeMs: number,
   quality: Exclude<StreamQuality, 'original'>,
   format: StreamFormat,
-  initialPriority: 'live' | 'bg'
+  initialPriority: 'live' | 'bg',
+  bgSource: 'prepare' | 'warmup' = 'prepare'
 ): ActiveJob {
   ensureCacheDir();
   const finalPath = buildCachePath(cacheKey, format);
@@ -394,7 +398,7 @@ function startDecoupledJob(
     resolveShared = res;
   });
 
-  const niceVal = priority === 'live' ? '2' : '12';
+  const niceVal = priority === 'live' ? '2' : (bgSource === 'warmup' ? '15' : '12');
   const ffmpegArgs = buildFfmpegArgs(sourcePath, quality, format, 'pipe:1');
   const proc = spawn('nice', ['-n', niceVal, 'ffmpeg', ...ffmpegArgs], {
     shell: false,
@@ -451,6 +455,7 @@ function startDecoupledJob(
     set priority(val: 'live' | 'bg') {
       priority = val;
     },
+    bgSource,
     createdAt: Date.now(),
     tmpPath,
     finalPath,
@@ -854,7 +859,8 @@ function attachTailReader(job: ActiveJob): {
 }
 
 function preemptForNewLiveTrack(newCacheKey: string): void {
-  const preemptedBgItems: PrepareQueueItem[] = [];
+  const preemptedPrepareItems: PrepareQueueItem[] = [];
+  const preemptedWarmupItems: PrepareQueueItem[] = [];
   const otherLiveJobs: ActiveJob[] = [];
 
   for (const [k, job] of Array.from(inFlightJobs.entries())) {
@@ -862,13 +868,18 @@ function preemptForNewLiveTrack(newCacheKey: string): void {
 
     if (job.priority === 'bg') {
       // Preempt background pre-transcode immediately so the user's new song gets 100% CPU & NVMe I/O
-      preemptedBgItems.push({
+      const item: PrepareQueueItem = {
         trackId: job.trackId,
         sourcePath: job.sourcePath,
         sourceMtimeMs: job.sourceMtimeMs,
         quality: job.quality,
         format: job.format,
-      });
+      };
+      if (job.bgSource === 'warmup') {
+        preemptedWarmupItems.push(item);
+      } else {
+        preemptedPrepareItems.push(item);
+      }
       job.abort('preempted-by-live');
       continue;
     }
@@ -881,15 +892,25 @@ function preemptForNewLiveTrack(newCacheKey: string): void {
     }
   }
 
-  // Re-queue preempted background prepare items at the front so they resume right after the live transcode finishes (~1s)
-  if (preemptedBgItems.length > 0) {
+  // Re-queue preempted background items at the front of their respective queues so they resume after live finishes (~1s)
+  if (preemptedPrepareItems.length > 0) {
     const existingKeys = new Set(
       prepareQueue.map((i) => buildCacheKey(i.trackId, i.sourceMtimeMs, i.quality, i.format))
     );
-    const toRestore = preemptedBgItems.filter(
+    const toRestore = preemptedPrepareItems.filter(
       (i) => !existingKeys.has(buildCacheKey(i.trackId, i.sourceMtimeMs, i.quality, i.format))
     );
     prepareQueue = [...toRestore, ...prepareQueue].slice(0, MAX_PREPARE_QUEUE);
+  }
+
+  if (preemptedWarmupItems.length > 0) {
+    const existingWarmupKeys = new Set(
+      warmupQueue.map((i) => buildCacheKey(i.trackId, i.sourceMtimeMs, i.quality, i.format))
+    );
+    const toRestore = preemptedWarmupItems.filter(
+      (i) => !existingWarmupKeys.has(buildCacheKey(i.trackId, i.sourceMtimeMs, i.quality, i.format))
+    );
+    warmupQueue = [...toRestore, ...warmupQueue].slice(0, MAX_WARMUP_QUEUE);
   }
 
   // If still at live concurrency ceiling, evict the oldest superseded live job immediately
@@ -908,7 +929,8 @@ export async function ensureTranscodedFile(
   sourceMtimeMs: number,
   quality: StreamQuality,
   format: StreamFormat,
-  priority: 'live' | 'bg'
+  priority: 'live' | 'bg',
+  bgSource: 'prepare' | 'warmup' = 'prepare'
 ): Promise<string | null> {
   if (quality === 'original') return null;
 
@@ -942,7 +964,8 @@ export async function ensureTranscodedFile(
       sourceMtimeMs,
       quality,
       format,
-      priority
+      priority,
+      bgSource
     );
     return job.promise;
   } catch (err: any) {
@@ -991,16 +1014,17 @@ export function streamAndCacheTranscode(
 function pumpPrepareQueue(): void {
   if (isPreparePumpRunning) return;
   if (activeLiveTranscodes > 0 || activeBgTranscodes >= MAX_BG_CONCURRENT) return;
-  if (prepareQueue.length === 0) return;
+  if (prepareQueue.length === 0 && warmupQueue.length === 0) return;
 
   isPreparePumpRunning = true;
   (async () => {
     try {
-      while (prepareQueue.length > 0) {
+      while (prepareQueue.length > 0 || warmupQueue.length > 0) {
         if (activeLiveTranscodes > 0 || activeBgTranscodes >= MAX_BG_CONCURRENT) {
           break;
         }
-        const next = prepareQueue.shift()!;
+        const fromPrepare = prepareQueue.length > 0;
+        const next = fromPrepare ? prepareQueue.shift()! : warmupQueue.shift()!;
         const existing = await getCachedTranscodePath(
           next.trackId,
           next.sourceMtimeMs,
@@ -1014,13 +1038,85 @@ function pumpPrepareQueue(): void {
           next.sourceMtimeMs,
           next.quality,
           next.format,
-          'bg'
+          'bg',
+          fromPrepare ? 'prepare' : 'warmup'
         );
       }
     } finally {
       isPreparePumpRunning = false;
     }
   })();
+}
+
+export async function enqueueWarmupTracks(
+  entries: Array<{
+    trackId: number;
+    sourcePath: string;
+    sourceMtimeMs: number;
+    quality: StreamQuality;
+    format: StreamFormat;
+  }>,
+  options?: { prepend?: boolean }
+): Promise<{ cached: number[]; queued: number[] }> {
+  const cached: number[] = [];
+  const queued: number[] = [];
+  const toAdd: PrepareQueueItem[] = [];
+
+  const existingKeys = new Set<string>();
+  for (const item of prepareQueue) {
+    existingKeys.add(buildCacheKey(item.trackId, item.sourceMtimeMs, item.quality, item.format));
+  }
+  for (const item of warmupQueue) {
+    existingKeys.add(buildCacheKey(item.trackId, item.sourceMtimeMs, item.quality, item.format));
+  }
+
+  for (const item of entries) {
+    if (item.quality === 'original') continue;
+    if (toAdd.length >= MAX_WARMUP_QUEUE) break;
+
+    const hit = await getCachedTranscodePath(
+      item.trackId,
+      item.sourceMtimeMs,
+      item.quality,
+      item.format
+    );
+    if (hit) {
+      touchCacheFile(hit.path);
+      cached.push(item.trackId);
+      continue;
+    }
+
+    const key = buildCacheKey(item.trackId, item.sourceMtimeMs, item.quality, item.format);
+    const active = inFlightJobs.get(key);
+    if (active && !active.aborted) {
+      queued.push(item.trackId);
+      continue;
+    }
+
+    if (existingKeys.has(key)) {
+      queued.push(item.trackId);
+      continue;
+    }
+
+    existingKeys.add(key);
+    toAdd.push({
+      trackId: item.trackId,
+      sourcePath: item.sourcePath,
+      sourceMtimeMs: item.sourceMtimeMs,
+      quality: item.quality,
+      format: item.format,
+    });
+    queued.push(item.trackId);
+  }
+
+  if (toAdd.length > 0) {
+    warmupQueue = options?.prepend
+      ? [...toAdd, ...warmupQueue].slice(0, MAX_WARMUP_QUEUE)
+      : [...warmupQueue, ...toAdd].slice(0, MAX_WARMUP_QUEUE);
+    pumpPrepareQueue();
+  }
+
+  return { cached, queued };
 }
 
 export async function enqueuePrepareTracks(
@@ -1080,6 +1176,8 @@ export async function getTranscodeCacheStats(): Promise<{
   maxBytes: number;
   activeLive: number;
   activeBg: number;
+  prepareQueueSize: number;
+  warmupQueueSize: number;
 }> {
   let files = 0;
   let sizeBytes = 0;
@@ -1105,5 +1203,7 @@ export async function getTranscodeCacheStats(): Promise<{
     maxBytes: MAX_CACHE_BYTES,
     activeLive: activeLiveTranscodes,
     activeBg: activeBgTranscodes,
+    prepareQueueSize: prepareQueue.length,
+    warmupQueueSize: warmupQueue.length,
   };
 }

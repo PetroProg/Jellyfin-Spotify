@@ -43,6 +43,7 @@ services:
       - PORT=5050
       - DB_PATH=/app/data/app.db
       - MUSIC_DIR=/app/music
+      - TRANSCODE_CACHE_MAX_MB=${TRANSCODE_CACHE_MAX_MB:-4096}
       - JELLYFIN_URL=http://jellyfin:8096
       - JELLYFIN_PUBLIC_URL=http://100.100.220.48:8096
       - JELLYFIN_API_KEY=${JELLYFIN_API_KEY:-}
