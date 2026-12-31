@@ -24,15 +24,36 @@ const formatDuration = (ms: number) => {
   return `${mins}:${secs < 10 ? '0' : ''}${secs}`;
 };
 
+const dateFormatters: Record<string, Intl.DateTimeFormat> = {
+  en: new Intl.DateTimeFormat('en-US', { day: 'numeric', month: 'short', year: 'numeric' }),
+  ru: new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 'short', year: 'numeric' }),
+};
+
+const formattedDateCache = new Map<string, string>();
+const MAX_DATE_CACHE_SIZE = 2000;
+
 const formatDate = (dateStr: string | undefined, lang: string) => {
   if (!dateStr) return '-';
+  const cacheKey = `${lang}:${dateStr}`;
+  const cached = formattedDateCache.get(cacheKey);
+  if (cached !== undefined) return cached;
+
+  let formatted = '-';
   try {
     const d = new Date(dateStr.includes('T') ? dateStr : `${dateStr.replace(' ', 'T')}Z`);
-    if (isNaN(d.getTime())) return '-';
-    return d.toLocaleDateString(lang === 'en' ? 'en-US' : 'ru-RU', { day: 'numeric', month: 'short', year: 'numeric' });
+    if (!isNaN(d.getTime())) {
+      const fmt = lang === 'en' ? dateFormatters.en : dateFormatters.ru;
+      formatted = fmt.format(d);
+    }
   } catch {
-    return '-';
+    formatted = '-';
   }
+
+  if (formattedDateCache.size >= MAX_DATE_CACHE_SIZE) {
+    formattedDateCache.clear();
+  }
+  formattedDateCache.set(cacheKey, formatted);
+  return formatted;
 };
 
 export const TrackRow: React.FC<TrackRowProps> = React.memo(({
@@ -44,13 +65,16 @@ export const TrackRow: React.FC<TrackRowProps> = React.memo(({
   onOpenMenu,
   onOpenPlaylists,
 }) => {
-  const isCurrent = usePlayerStore((s) => s.currentTrack?.id === track.id);
-  const isCurrentPlaying = usePlayerStore((s) => s.currentTrack?.id === track.id && s.isPlaying);
+  // Single primitive selector (0 = other, 1 = current paused, 2 = current playing)
+  const playState = usePlayerStore((s) =>
+    s.currentTrack?.id === track.id ? (s.isPlaying ? 2 : 1) : 0
+  );
+  const isCurrent = playState > 0;
+  const isCurrentPlaying = playState === 2;
   const isLiked = usePlayerStore((s) =>
     isLikedOverride !== undefined ? isLikedOverride : hasLikedTrackId(s.likedTrackIds, track.id)
   );
   const lang = useI18nStore((s) => s.lang);
-  const t = useI18nStore((s) => s.t);
   const isGlass = useThemeStore((s) => s.theme === 'liquid-glass');
 
   const displayAlbum = track.album || '-';
@@ -59,14 +83,14 @@ export const TrackRow: React.FC<TrackRowProps> = React.memo(({
   return (
     <div
       onClick={() => (onPlay as (track: Track, index: number) => void)(track, index)}
-      className={`track-row-cv group flex items-center justify-between px-3 py-2.5 rounded-2xl cursor-pointer transition-colors ${
+      className={`track-row-cv group flex items-center justify-between px-3 py-2.5 rounded-2xl border cursor-pointer transition-colors ${
         isGlass
           ? isCurrent
-            ? 'bg-white/[0.15] border border-white/[0.20] shadow-[inset_0_1px_0_rgba(255,255,255,0.22)] text-cat-mauve'
-            : 'border border-transparent hover:bg-white/[0.08] text-cat-text'
+            ? 'bg-white/[0.15] border-white/[0.20] shadow-[inset_0_1px_0_rgba(255,255,255,0.22)] text-cat-mauve'
+            : 'border-transparent hover:bg-white/[0.08] text-cat-text'
           : isCurrent
-            ? 'bg-cat-surface0/90 text-cat-mauve'
-            : 'hover:bg-cat-surface0/50 text-cat-text'
+            ? 'border-transparent bg-cat-surface0/90 text-cat-mauve'
+            : 'border-transparent hover:bg-cat-surface0/50 text-cat-text'
       }`}
     >
       {/* Col 1: Index / Play Icon & Cover & Title (+ mobile artist) */}
@@ -89,6 +113,8 @@ export const TrackRow: React.FC<TrackRowProps> = React.memo(({
             <img
               src={track.cover_url}
               alt=""
+              width={40}
+              height={40}
               loading="lazy"
               decoding="async"
               className="w-full h-full object-cover"
@@ -105,7 +131,11 @@ export const TrackRow: React.FC<TrackRowProps> = React.memo(({
             </h4>
             {(track.is_downloaded === 0 || track.is_downloaded === false) && (
               <span
-                title={t('Downloading in background (playable)', 'Скачивается в фоне (можно включать)')}
+                title={
+                  lang === 'en'
+                    ? 'Downloading in background (playable)'
+                    : 'Скачивается в фоне (можно включать)'
+                }
                 className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-cat-mauve/15 text-cat-mauve text-[10px] font-medium flex-shrink-0"
               >
                 <Loader2 className="w-2.5 h-2.5 animate-spin" />
@@ -156,7 +186,7 @@ export const TrackRow: React.FC<TrackRowProps> = React.memo(({
             e.stopPropagation();
             onOpenPlaylists?.(track);
           }}
-          title={t('Liked Songs & Playlists', 'Любимые и плейлисты')}
+          title={lang === 'en' ? 'Liked Songs & Playlists' : 'Любимые и плейлисты'}
           className={`p-1.5 rounded-lg transition-all cursor-pointer active:scale-95 ${
             isLiked
               ? 'text-cat-red hover:opacity-80 opacity-100'

@@ -930,7 +930,7 @@ export const ArtistView: React.FC<ArtistViewProps> = ({ artistName, onBack }) =>
   return (
     <div
       ref={containerRef}
-      className="flex-1 overflow-y-auto custom-scrollbar pb-36 md:pb-12 select-none"
+      className="flex-1 overflow-y-auto custom-scrollbar scroll-stable pb-36 md:pb-12 select-none"
     >
       {/* Hero Banner */}
       <div

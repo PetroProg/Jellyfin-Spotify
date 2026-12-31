@@ -32,36 +32,52 @@ export function normalizeArtistCompare(s: string): string {
     .trim();
 }
 
+// Pre-compiled regexes for comma-containing artist names (avoids per-row RegExp compilation on scroll)
+const COMMA_EXCEPTION_MATCHERS = COMMA_ARTIST_EXCEPTIONS.map((exc, idx) => ({
+  token: `__ARTIST_EXC_${idx}__`,
+  regex: new RegExp(exc.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi'),
+}));
+
+const BRACKET_FEAT_RE = /[\(\[]\s*(?:feat\.?|ft\.?|featuring|with|при\s+уч\.?)\s+([^\)\]]+)[\)\]]/gi;
+const ARTIST_SPLIT_RE = /\s*(?:,|;|\s+(?:feat\.?|ft\.?|featuring|with|при\s+уч\.?)\s+)\s*/i;
+
+const splitArtistCache = new Map<string, string[]>();
+const MAX_SPLIT_ARTIST_CACHE = 2000;
+
 /**
  * Splits a multi-artist credit string into individual clickable artists while preserving
  * duo/band names containing "&" (e.g. "Artik & Asti", "Of Mice & Men") and known
  * comma-containing band names (e.g. "Earth, Wind & Fire").
  */
 export function splitArtistNames(artistStr: string | null | undefined): string[] {
-  const normalized = normalizeSpaces(artistStr || '');
+  const raw = artistStr || '';
+  if (!raw) return [];
+  const cached = splitArtistCache.get(raw);
+  if (cached) return cached;
+
+  const normalized = normalizeSpaces(raw);
   if (!normalized) return [];
 
   let working = normalized;
   const restored = new Map<string, string>();
 
-  COMMA_ARTIST_EXCEPTIONS.forEach((exc, idx) => {
-    const escaped = exc.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const re = new RegExp(escaped, 'gi');
-    working = working.replace(re, (match) => {
-      const token = `__ARTIST_EXC_${idx}__`;
-      restored.set(token, match);
-      return token;
-    });
-  });
+  if (working.includes(',')) {
+    for (let i = 0; i < COMMA_EXCEPTION_MATCHERS.length; i++) {
+      const { token, regex } = COMMA_EXCEPTION_MATCHERS[i];
+      regex.lastIndex = 0;
+      if (regex.test(working)) {
+        regex.lastIndex = 0;
+        working = working.replace(regex, (match) => {
+          restored.set(token, match);
+          return token;
+        });
+      }
+    }
+  }
 
-  working = working.replace(
-    /[\(\[]\s*(?:feat\.?|ft\.?|featuring|with|при\s+уч\.?)\s+([^\)\]]+)[\)\]]/gi,
-    ', $1'
-  );
+  working = working.replace(BRACKET_FEAT_RE, ', $1');
 
-  const rawParts = working.split(
-    /\s*(?:,|;|\s+(?:feat\.?|ft\.?|featuring|with|при\s+уч\.?)\s+)\s*/i
-  );
+  const rawParts = working.split(ARTIST_SPLIT_RE);
 
   const seen = new Set<string>();
   const result: string[] = [];
@@ -69,9 +85,11 @@ export function splitArtistNames(artistStr: string | null | undefined): string[]
   for (let part of rawParts) {
     part = part.trim();
     if (!part) continue;
-    for (const [token, original] of restored.entries()) {
-      if (part.includes(token)) {
-        part = part.split(token).join(original);
+    if (restored.size > 0) {
+      for (const [token, original] of restored.entries()) {
+        if (part.includes(token)) {
+          part = part.split(token).join(original);
+        }
       }
     }
     part = normalizeSpaces(part);
@@ -83,7 +101,12 @@ export function splitArtistNames(artistStr: string | null | undefined): string[]
     }
   }
 
-  return result.length > 0 ? result : [normalized];
+  const finalResult = result.length > 0 ? result : [normalized];
+  if (splitArtistCache.size >= MAX_SPLIT_ARTIST_CACHE) {
+    splitArtistCache.clear();
+  }
+  splitArtistCache.set(raw, finalResult);
+  return finalResult;
 }
 
 export function matchesArtistOffline(trackArtist: string, targetArtist: string): boolean {

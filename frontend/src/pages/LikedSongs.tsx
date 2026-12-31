@@ -408,7 +408,7 @@ export const LikedSongs: React.FC<LikedSongsProps> = ({ onBack }) => {
   return (
     <div
       ref={containerRef}
-      className="flex-1 w-full max-w-full overflow-y-auto overflow-x-hidden px-4 md:px-8 py-6 pb-28 md:pb-24 select-none custom-scrollbar"
+      className="flex-1 w-full max-w-full overflow-y-auto overflow-x-hidden px-4 md:px-8 py-6 pb-28 md:pb-24 select-none custom-scrollbar scroll-stable"
     >
       {onBack && (
         <button

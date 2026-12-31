@@ -17,7 +17,6 @@ export const ArtistLinks: React.FC<ArtistLinksProps> = React.memo(({
   stopPropagation = true,
   onNavigate,
 }) => {
-  const openArtist = useNavigationStore((s) => s.openArtist);
   const artists = useMemo(() => splitArtistNames(artist), [artist]);
 
   if (artists.length === 0) {
@@ -29,7 +28,7 @@ export const ArtistLinks: React.FC<ArtistLinksProps> = React.memo(({
       e.stopPropagation();
     }
     onNavigate?.();
-    openArtist(name);
+    useNavigationStore.getState().openArtist(name);
   };
 
   return (

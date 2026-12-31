@@ -19,8 +19,16 @@ export const ScrollToTopButton: React.FC<ScrollToTopButtonProps> = ({
   downThreshold = 6,
   idleHideMs = 3000,
 }) => {
-  const { t } = useI18nStore();
+  const t = useI18nStore((s) => s.t);
   const [visible, setVisible] = useState(false);
+  const visibleRef = useRef(false);
+
+  const setVisibleSafe = useCallback((next: boolean) => {
+    if (visibleRef.current !== next) {
+      visibleRef.current = next;
+      setVisible(next);
+    }
+  }, []);
 
   const lastScrollTopRef = useRef(0);
   const lastScrollHeightRef = useRef(0);
@@ -44,14 +52,14 @@ export const ScrollToTopButton: React.FC<ScrollToTopButtonProps> = ({
     hideTimerRef.current = window.setTimeout(() => {
       hideTimerRef.current = null;
       if (!isHoveredRef.current) {
-        setVisible(false);
+        setVisibleSafe(false);
       }
     }, idleHideMs);
-  }, [clearHideTimer, idleHideMs]);
+  }, [clearHideTimer, idleHideMs, setVisibleSafe]);
 
   useEffect(() => {
     const el = containerRef.current;
-    setVisible(false);
+    setVisibleSafe(false);
     upAccumRef.current = 0;
     downAccumRef.current = 0;
     isScrollingToTopRef.current = false;
@@ -67,19 +75,23 @@ export const ScrollToTopButton: React.FC<ScrollToTopButtonProps> = ({
     lastScrollTopRef.current = getClampedTop();
     lastScrollHeightRef.current = el.scrollHeight;
 
-    const handleScroll = () => {
-      const maxScrollTop = Math.max(0, el.scrollHeight - el.clientHeight);
+    let rafId: number | null = null;
+
+    const processScroll = () => {
+      rafId = null;
+      const scrollHeight = el.scrollHeight;
+      const maxScrollTop = Math.max(0, scrollHeight - el.clientHeight);
       const currentTop = Math.max(0, Math.min(el.scrollTop, maxScrollTop));
 
       // Ignore scrollTop clamp caused by content height shrinking/growing (e.g. deleting a track)
-      if (el.scrollHeight !== lastScrollHeightRef.current) {
-        lastScrollHeightRef.current = el.scrollHeight;
+      if (scrollHeight !== lastScrollHeightRef.current) {
+        lastScrollHeightRef.current = scrollHeight;
         lastScrollTopRef.current = currentTop;
         if (currentTop <= minScrollTop) {
           upAccumRef.current = 0;
           downAccumRef.current = 0;
           clearHideTimer();
-          setVisible(false);
+          setVisibleSafe(false);
         }
         return;
       }
@@ -97,7 +109,7 @@ export const ScrollToTopButton: React.FC<ScrollToTopButtonProps> = ({
           upAccumRef.current = 0;
           downAccumRef.current = 0;
           clearHideTimer();
-          setVisible(false);
+          setVisibleSafe(false);
           return;
         }
         if (delta > 4) {
@@ -116,7 +128,7 @@ export const ScrollToTopButton: React.FC<ScrollToTopButtonProps> = ({
         upAccumRef.current = 0;
         downAccumRef.current = 0;
         clearHideTimer();
-        setVisible(false);
+        setVisibleSafe(false);
         return;
       }
 
@@ -126,21 +138,28 @@ export const ScrollToTopButton: React.FC<ScrollToTopButtonProps> = ({
         downAccumRef.current += delta;
         if (downAccumRef.current >= downThreshold) {
           clearHideTimer();
-          setVisible(false);
+          setVisibleSafe(false);
         }
       } else if (delta < 0) {
         // Scrolling up: reveal button once upward movement passes threshold
         downAccumRef.current = 0;
         upAccumRef.current += -delta;
         if (upAccumRef.current >= upThreshold) {
-          setVisible(true);
+          setVisibleSafe(true);
           scheduleHideTimer();
         }
       }
     };
 
+    const handleScroll = () => {
+      if (rafId === null) {
+        rafId = window.requestAnimationFrame(processScroll);
+      }
+    };
+
     el.addEventListener('scroll', handleScroll, { passive: true });
     return () => {
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
       el.removeEventListener('scroll', handleScroll);
       clearHideTimer();
       if (scrollToTopFallbackRef.current !== null) {
@@ -148,7 +167,7 @@ export const ScrollToTopButton: React.FC<ScrollToTopButtonProps> = ({
         scrollToTopFallbackRef.current = null;
       }
     };
-  }, [containerRef, resetKey, minScrollTop, upThreshold, downThreshold, clearHideTimer, scheduleHideTimer]);
+  }, [containerRef, resetKey, minScrollTop, upThreshold, downThreshold, clearHideTimer, scheduleHideTimer, setVisibleSafe]);
 
   const handleClick = () => {
     clearHideTimer();
@@ -156,7 +175,7 @@ export const ScrollToTopButton: React.FC<ScrollToTopButtonProps> = ({
     isScrollingToTopRef.current = true;
     upAccumRef.current = 0;
     downAccumRef.current = 0;
-    setVisible(false);
+    setVisibleSafe(false);
     if (scrollToTopFallbackRef.current !== null) {
       window.clearTimeout(scrollToTopFallbackRef.current);
     }

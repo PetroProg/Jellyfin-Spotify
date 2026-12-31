@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   X,
   Music2,
@@ -16,6 +16,7 @@ import { useI18nStore } from '../store/i18nStore';
 import { apiRequest } from '../api/client';
 import { Track } from '../types';
 import { ArtistLinks } from './ArtistLinks';
+import { VirtualTrackList } from './VirtualTrackList';
 
 export const QueueModal: React.FC = React.memo(() => {
   const t = useI18nStore((s) => s.t);
@@ -35,6 +36,7 @@ export const QueueModal: React.FC = React.memo(() => {
   const [recommendations, setRecommendations] = useState<any[]>([]);
   const [draggedIndex, setDraggedIndex] = useState<number | null>(null);
   const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);
+  const scrollContainerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (isQueueOpen && currentTrack) {
@@ -179,7 +181,10 @@ export const QueueModal: React.FC = React.memo(() => {
         </div>
 
         {/* Content Scroll Area */}
-        <div className="flex-1 overflow-y-auto custom-scrollbar p-4 space-y-6">
+        <div
+          ref={scrollContainerRef}
+          className="flex-1 overflow-y-auto custom-scrollbar scroll-stable p-4 space-y-6"
+        >
           {/* Now Playing Card */}
           {currentTrack && (
             <div className="space-y-2">
@@ -240,15 +245,20 @@ export const QueueModal: React.FC = React.memo(() => {
                 </p>
               </div>
             ) : (
-              <div className="space-y-1.5">
-                {upcomingTracks.map((track, i) => {
+              <VirtualTrackList
+                items={upcomingTracks}
+                containerRef={scrollContainerRef}
+                estimatedItemHeight={60}
+                rowGap={6}
+                listClassName="space-y-1.5"
+                getItemKey={(track, i) => `${track.id || track.spotify_id || track.title}-${i}`}
+                renderItem={(track, i) => {
                   const isUserQueued = i < userQueuedCount;
                   const isDragged = draggedIndex === i;
                   const isDragOver = dragOverIndex === i;
 
                   return (
                     <div
-                      key={`${track.id || track.spotify_id || track.title}-${i}`}
                       draggable
                       onDragStart={(e) => handleDragStart(e, i)}
                       onDragOver={(e) => handleDragOver(e, i)}
@@ -282,7 +292,7 @@ export const QueueModal: React.FC = React.memo(() => {
                         title={t('Play now', 'Включить сейчас')}
                       >
                         {track.cover_url ? (
-                          <img src={track.cover_url} alt="" loading="lazy" decoding="async" className="w-full h-full object-cover" />
+                          <img src={track.cover_url} alt="" width={40} height={40} loading="lazy" decoding="async" className="w-full h-full object-cover" />
                         ) : (
                           <Music2 className="w-4 h-4 text-cat-subtext0" />
                         )}
@@ -345,8 +355,8 @@ export const QueueModal: React.FC = React.memo(() => {
                       </div>
                     </div>
                   );
-                })}
-              </div>
+                }}
+              />
             )}
           </div>
 

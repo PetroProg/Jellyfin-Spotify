@@ -61,10 +61,14 @@ body {
   color-scheme: dark;
 }
 
-/* Off-screen rendering optimization for long track & queue lists */
+/* Isolate row layout/style without content-visibility height snapping or scroll-anchor jumps */
 .track-row-cv {
-  content-visibility: auto;
-  contain-intrinsic-size: auto 60px;
+  contain: layout style;
+}
+
+/* Disable Chromium automatic scroll anchoring on virtualized/dynamic track lists */
+.scroll-stable {
+  overflow-anchor: none;
 }
 
 /* ============================================================================
