@@ -33,9 +33,9 @@ export function VirtualTrackList<T>({
   containerRef,
   estimatedItemHeight = 62,
   rowGap = 2,
-  overscan = 24,
-  recomputeBuffer = 10,
-  virtualizeThreshold = 80,
+  overscan = 10,
+  recomputeBuffer = 4,
+  virtualizeThreshold = 40,
   listClassName = 'space-y-0.5',
   getItemKey,
   renderItem,
@@ -46,7 +46,7 @@ export function VirtualTrackList<T>({
   const clientHeightRef = useRef<number>(800);
   const rangeRef = useRef<{ start: number; end: number }>({
     start: 0,
-    end: Math.min(items.length, Math.max(40, overscan * 2)),
+    end: Math.min(items.length, Math.max(24, overscan * 2 + 12)),
   });
 
   const [itemHeight, setItemHeight] = useState<number>(estimatedItemHeight);
@@ -235,10 +235,10 @@ export function VirtualTrackList<T>({
             ref={offset === 0 ? measureRowRef : undefined}
             style={{
               position: 'absolute',
-              top: 0,
+              top: realIndex * rowStep,
               left: 0,
               right: 0,
-              transform: `translate3d(0, ${realIndex * rowStep}px, 0)`,
+              contain: 'layout style',
             }}
           >
             {renderItem(item, realIndex)}

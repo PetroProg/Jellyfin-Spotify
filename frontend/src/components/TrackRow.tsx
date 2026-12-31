@@ -5,6 +5,7 @@ import { usePlayerStore, hasLikedTrackId } from '../store/playerStore';
 import { useI18nStore } from '../store/i18nStore';
 import { useThemeStore } from '../store/themeStore';
 import { ArtistLinks } from './ArtistLinks';
+import { getCoverThumbUrl, handleCoverThumbError } from '../utils/coverUrl';
 
 interface TrackRowProps {
   track: Track;
@@ -79,6 +80,7 @@ export const TrackRow: React.FC<TrackRowProps> = React.memo(({
 
   const displayAlbum = track.album || '-';
   const formattedDate = formatDate(track.added_at, lang);
+  const coverThumbUrl = getCoverThumbUrl(track.cover_url, 'sm');
 
   return (
     <div
@@ -109,14 +111,15 @@ export const TrackRow: React.FC<TrackRowProps> = React.memo(({
         </div>
 
         <div className="w-10 h-10 rounded-xl bg-cat-mantle overflow-hidden flex-shrink-0 flex items-center justify-center border border-cat-surface1/20">
-          {track.cover_url ? (
+          {coverThumbUrl ? (
             <img
-              src={track.cover_url}
+              src={coverThumbUrl}
               alt=""
               width={40}
               height={40}
               loading="lazy"
               decoding="async"
+              onError={(e) => handleCoverThumbError(e, track.cover_url)}
               className="w-full h-full object-cover"
             />
           ) : (

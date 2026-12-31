@@ -2282,7 +2282,7 @@ server.get('/api/playlists/:id', { preHandler: [(server as any).authenticate] },
   const pageOffset = hasPagination ? Math.max(0, Math.floor(Number(req.query.offset) || 0)) : 0;
   const pageLimit =
     req.query.limit !== undefined
-      ? Math.max(1, Math.min(500, Math.floor(Number(req.query.limit) || 80)))
+      ? Math.max(1, Math.min(2000, Math.floor(Number(req.query.limit) || 80)))
       : 5000;
 
   const activeJob: any = db.prepare(`

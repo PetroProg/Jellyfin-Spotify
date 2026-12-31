@@ -40,6 +40,7 @@ import { useNavigationStore } from '../store/navigationStore';
 import { toast } from '../store/toastStore';
 import { useI18nStore, formatTrackCount } from '../store/i18nStore';
 import { useThemeStore } from '../store/themeStore';
+import { getCoverThumbUrl, handleCoverThumbError } from '../utils/coverUrl';
 import {
   catalogTrackToPlayable,
   getOfflineArtistTracks,
@@ -622,7 +623,16 @@ export const ArtistView: React.FC<ArtistViewProps> = ({ artistName, onBack }) =>
 
           <div className="relative w-10 h-10 rounded-xl bg-cat-mantle overflow-hidden flex-shrink-0 flex items-center justify-center border border-cat-surface1/20">
             {item.cover_url ? (
-              <img src={item.cover_url} alt="" loading="lazy" className="w-full h-full object-cover" />
+              <img
+                src={getCoverThumbUrl(item.cover_url, 'sm')}
+                alt=""
+                width={40}
+                height={40}
+                loading="lazy"
+                decoding="async"
+                onError={(e) => handleCoverThumbError(e, item.cover_url)}
+                className="w-full h-full object-cover"
+              />
             ) : (
               <Music2 className="w-4 h-4 text-cat-subtext0" />
             )}
@@ -867,9 +877,11 @@ export const ArtistView: React.FC<ArtistViewProps> = ({ artistName, onBack }) =>
               <div className="relative aspect-square w-full rounded-xl bg-cat-surface0 overflow-hidden mb-2.5 flex items-center justify-center border border-cat-surface1/20">
                 {album.cover_url ? (
                   <img
-                    src={album.cover_url}
+                    src={getCoverThumbUrl(album.cover_url, 'md')}
                     alt={album.title}
                     loading="lazy"
+                    decoding="async"
+                    onError={(e) => handleCoverThumbError(e, album.cover_url)}
                     className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                   />
                 ) : (

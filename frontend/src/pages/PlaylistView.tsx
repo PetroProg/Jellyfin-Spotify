@@ -53,6 +53,7 @@ export const PlaylistView: React.FC<PlaylistViewProps> = ({ playlistId, onBack, 
   const searchInputRef = useRef<HTMLInputElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const activePlaylistIdRef = useRef<number>(Number(playlistId));
+  const initializedPlaylistIdRef = useRef<number>(Number(playlistId));
   const requestSeqRef = useRef<number>(0);
 
   const playTrack = usePlayerStore((s) => s.playTrack);
@@ -130,15 +131,31 @@ export const PlaylistView: React.FC<PlaylistViewProps> = ({ playlistId, onBack, 
           await loadData(silent, true);
           return;
         }
-        if (data.playlist) setPlaylist(data.playlist);
-        setTracks(baseTracks);
-        setActiveJob(data.activeJob || null);
-        if (data.playlist && baseTracks.length > 0) {
-          saveOfflinePlaylistData(data.playlist, baseTracks, false, data.version);
-          if (useOfflineStore.getState().isDownloaded(targetId)) {
-            useOfflineStore.getState().syncPlaylist(targetId, baseTracks, data.playlist);
-          }
+        if (data.playlist) {
+          setPlaylist((prev) =>
+            prev &&
+            prev.id === data.playlist.id &&
+            prev.name === data.playlist.name &&
+            prev.description === data.playlist.description &&
+            prev.cover_url === data.playlist.cover_url &&
+            prev.track_count === data.playlist.track_count
+              ? prev
+              : data.playlist
+          );
         }
+        setTracks((prev) => (prev.length === baseTracks.length && prev.length > 0 ? prev : baseTracks));
+        setActiveJob((prev: any) => {
+          const nextJob = data.activeJob || null;
+          if (
+            prev?.id === nextJob?.id &&
+            prev?.status === nextJob?.status &&
+            prev?.downloaded_tracks === nextJob?.downloaded_tracks &&
+            prev?.current_track === nextJob?.current_track
+          ) {
+            return prev;
+          }
+          return nextJob;
+        });
         return;
       }
 
@@ -180,28 +197,47 @@ export const PlaylistView: React.FC<PlaylistViewProps> = ({ playlistId, onBack, 
       setActiveJob(data.activeJob || null);
       setLoading(false);
 
-      // If this was a fast first-page cold load and more tracks exist, fetch the tail seamlessly in background
+      // If this was a fast first-page cold load and more tracks exist, fetch remaining pages in background
       if (data.hasMore && typeof data.nextOffset === 'number') {
         try {
-          const tail = await apiRequest<{
+          let mergedTracks = [...firstBatch];
+          const existingIds = new Set(firstBatch.map((tr) => tr.id));
+          let finalPlaylist = data.playlist;
+          let finalVersion = data.version;
+          let nextOff: number | undefined = data.nextOffset;
+          let more = true;
+
+          interface PlaylistTailPage {
             version?: string;
             playlist?: Playlist;
             tracks?: Track[];
             activeJob?: any;
-          }>(`/playlists/${targetId}?offset=${data.nextOffset}&limit=5000`, { silentOffline: true });
-
-          if (activePlaylistIdRef.current !== targetId || requestSeqRef.current !== reqSeq) {
-            return;
+            hasMore?: boolean;
+            nextOffset?: number;
           }
-          const existingIds = new Set(firstBatch.map((tr) => tr.id));
-          const tailTracks = (tail.tracks || []).filter((tr) => !existingIds.has(tr.id));
-          const mergedTracks = [...firstBatch, ...tailTracks];
-          const finalPlaylist = tail.playlist || data.playlist;
-          const finalVersion = tail.version || data.version;
+
+          while (more && typeof nextOff === 'number') {
+            const tail: PlaylistTailPage = await apiRequest<PlaylistTailPage>(
+              `/playlists/${targetId}?offset=${nextOff}&limit=2000`,
+              { silentOffline: true }
+            );
+
+            if (activePlaylistIdRef.current !== targetId || requestSeqRef.current !== reqSeq) {
+              return;
+            }
+            const tailTracks = (tail.tracks || []).filter((tr) => !existingIds.has(tr.id));
+            for (const tr of tailTracks) existingIds.add(tr.id);
+            mergedTracks = [...mergedTracks, ...tailTracks];
+            if (tail.playlist) finalPlaylist = tail.playlist;
+            if (tail.version) finalVersion = tail.version;
+            if (tail.activeJob !== undefined) setActiveJob(tail.activeJob || null);
+
+            more = Boolean(tail.hasMore) && tailTracks.length > 0 && typeof tail.nextOffset === 'number';
+            nextOff = tail.nextOffset;
+          }
 
           setPlaylist(finalPlaylist);
           setTracks(mergedTracks);
-          if (tail.activeJob !== undefined) setActiveJob(tail.activeJob || null);
           usePlayerStore.getState().updateQueueIfCurrent(targetId, mergedTracks);
           saveOfflinePlaylistData(finalPlaylist, mergedTracks, false, finalVersion);
           if (useOfflineStore.getState().isDownloaded(targetId)) {
@@ -238,21 +274,25 @@ export const PlaylistView: React.FC<PlaylistViewProps> = ({ playlistId, onBack, 
   useEffect(() => {
     const targetId = Number(playlistId);
     activePlaylistIdRef.current = targetId;
-    setActiveJob(null);
-    setMenuState(null);
-    setSearchOpen(false);
-    setSearchQuery('');
-    setSortPref(loadPlaylistSortPref(targetId, DEFAULT_PLAYLIST_SORT));
 
-    const cached = getOfflinePlaylistData(targetId);
-    if (cached?.playlist) {
-      setPlaylist(cached.playlist);
-      setTracks(cached.tracks || []);
-      setLoading((cached.tracks || []).length === 0 && !cached.version);
-    } else {
-      setPlaylist(null);
-      setTracks([]);
-      setLoading(true);
+    if (initializedPlaylistIdRef.current !== targetId) {
+      initializedPlaylistIdRef.current = targetId;
+      setActiveJob(null);
+      setMenuState(null);
+      setSearchOpen(false);
+      setSearchQuery('');
+      setSortPref(loadPlaylistSortPref(targetId, DEFAULT_PLAYLIST_SORT));
+
+      const cached = getOfflinePlaylistData(targetId);
+      if (cached?.playlist) {
+        setPlaylist(cached.playlist);
+        setTracks(cached.tracks || []);
+        setLoading((cached.tracks || []).length === 0 && !cached.version);
+      } else {
+        setPlaylist(null);
+        setTracks([]);
+        setLoading(true);
+      }
     }
     loadData();
   }, [playlistId]);

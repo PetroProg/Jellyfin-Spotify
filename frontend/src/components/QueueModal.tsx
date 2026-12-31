@@ -17,6 +17,7 @@ import { apiRequest } from '../api/client';
 import { Track } from '../types';
 import { ArtistLinks } from './ArtistLinks';
 import { VirtualTrackList } from './VirtualTrackList';
+import { getCoverThumbUrl, handleCoverThumbError } from '../utils/coverUrl';
 
 export const QueueModal: React.FC = React.memo(() => {
   const t = useI18nStore((s) => s.t);
@@ -292,7 +293,16 @@ export const QueueModal: React.FC = React.memo(() => {
                         title={t('Play now', 'Включить сейчас')}
                       >
                         {track.cover_url ? (
-                          <img src={track.cover_url} alt="" width={40} height={40} loading="lazy" decoding="async" className="w-full h-full object-cover" />
+                          <img
+                            src={getCoverThumbUrl(track.cover_url, 'sm')}
+                            alt=""
+                            width={40}
+                            height={40}
+                            loading="lazy"
+                            decoding="async"
+                            onError={(e) => handleCoverThumbError(e, track.cover_url)}
+                            className="w-full h-full object-cover"
+                          />
                         ) : (
                           <Music2 className="w-4 h-4 text-cat-subtext0" />
                         )}

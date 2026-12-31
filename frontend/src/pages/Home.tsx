@@ -8,6 +8,7 @@ import { toast } from '../store/toastStore';
 import { usePlayerStore } from '../store/playerStore';
 import { useI18nStore, formatTrackCount } from '../store/i18nStore';
 import { useThemeStore } from '../store/themeStore';
+import { getCoverThumbUrl, handleCoverThumbError } from '../utils/coverUrl';
 import { usePageRefresh } from '../utils/pullRefresh';
 import {
   getDailyMixesCache,
@@ -318,7 +319,16 @@ export const Home: React.FC<HomeProps> = React.memo(({
             >
               <div className="w-12 h-12 rounded-xl bg-white/10 overflow-hidden flex items-center justify-center border border-white/15 shadow-md flex-shrink-0">
                 {playlist.cover_url ? (
-                  <img src={playlist.cover_url} alt="" loading="lazy" decoding="async" className="w-full h-full object-cover" />
+                  <img
+                    src={getCoverThumbUrl(playlist.cover_url, 'sm')}
+                    alt=""
+                    width={48}
+                    height={48}
+                    loading="lazy"
+                    decoding="async"
+                    onError={(e) => handleCoverThumbError(e, playlist.cover_url)}
+                    className="w-full h-full object-cover"
+                  />
                 ) : (
                   <Music2 className="w-5 h-5 text-cat-mauve" />
                 )}
@@ -443,10 +453,11 @@ export const Home: React.FC<HomeProps> = React.memo(({
                     <div className="aspect-square rounded-xl bg-cat-surface0 overflow-hidden mb-3 relative flex items-center justify-center shadow-lg">
                       {mix.cover_url ? (
                         <img
-                          src={mix.cover_url}
+                          src={getCoverThumbUrl(mix.cover_url, 'md')}
                           alt=""
                           loading="lazy"
                           decoding="async"
+                          onError={(e) => handleCoverThumbError(e, mix.cover_url)}
                           className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                         />
                       ) : (
@@ -568,10 +579,11 @@ export const Home: React.FC<HomeProps> = React.memo(({
                 <div className="aspect-square rounded-xl bg-cat-surface0 overflow-hidden mb-3 relative flex items-center justify-center shadow-md">
                   {playlist.cover_url ? (
                     <img
-                      src={playlist.cover_url}
+                      src={getCoverThumbUrl(playlist.cover_url, 'md')}
                       alt=""
                       loading="lazy"
                       decoding="async"
+                      onError={(e) => handleCoverThumbError(e, playlist.cover_url)}
                       className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                     />
                   ) : (

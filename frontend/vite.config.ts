@@ -49,6 +49,23 @@ export default defineConfig({
         importScripts: ['sw-custom.js'],
         runtimeCaching: [
           {
+            // Immutable content-addressed album artwork from Deezer / Spotify / Apple CDNs:
+            // CacheFirst avoids firing 250+ redundant revalidation requests + IDB writes on scroll
+            urlPattern: ({ url }) =>
+              /(?:dzcdn\.net|scdn\.co|spotifycdn\.com|mzstatic\.com)$/i.test(url.hostname),
+            handler: 'CacheFirst',
+            options: {
+              cacheName: 'jellyfy-cdn-covers-v1',
+              cacheableResponse: {
+                statuses: [0, 200]
+              },
+              expiration: {
+                maxEntries: 2500,
+                maxAgeSeconds: 60 * 24 * 60 * 60 // 60 days
+              }
+            }
+          },
+          {
             urlPattern: ({ request, url }) => request.destination === 'image' || url.pathname.includes('/cover'),
             handler: 'StaleWhileRevalidate',
             options: {
