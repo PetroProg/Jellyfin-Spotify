@@ -144,23 +144,20 @@ export const AddToPlaylistModal: React.FC<AddToPlaylistModalProps> = ({
         const isCurrentLiked = likedTrackIds.includes(activeTrack.id);
         const targetState = !isCurrentLiked;
 
-        // 1. Instant store update (optimistic 0ms update in Zustand and localStorage)
+        // 1. Instant store update (optimistic 0ms update in Zustand, localStorage, and offline cache)
         toggleLikeTrack(activeTrack.id, activeTrack, targetState).catch((err) => {
           console.warn('[Toggle like error]:', err);
         });
 
-        // 2. Instant offline cache update
+        // 2. Toast feedback (offline cache add/remove is already handled inside toggleLikeTrack)
         if (targetState) {
           const shouldCache = shouldTrackBeCachedOffline(activeTrack.id, -1, [...likedTrackIds, activeTrack.id]);
           if (shouldCache) {
-            useOfflineStore.getState().cacheTrack(activeTrack).catch(() => {});
-            addTrackToOfflinePlaylist(-1, activeTrack);
             toast.success(t('Track added to Liked Songs and saved offline', 'Трек добавлен в любимые и сохранен оффлайн'));
           } else {
             toast.success(t('Added to Liked Songs', 'Добавлено в любимые треки'));
           }
         } else {
-          removeTrackFromOfflinePlaylist(-1, activeTrack.id);
           toast.success(t('Removed from Liked Songs', 'Удалено из любимых треков'));
         }
         onUpdated?.();
@@ -170,7 +167,7 @@ export const AddToPlaylistModal: React.FC<AddToPlaylistModalProps> = ({
 
         if (targetState) {
           toast.success(t('Added to Liked Songs (downloading in background)', 'Добавлено в любимые треки (скачивание в фоне)'));
-          apiRequest<{ success: boolean; track: Track; liked?: boolean }>('/tracks/download-single', {
+          apiRequest<{ success: boolean; track: Track; liked?: boolean; downloading?: boolean }>('/tracks/download-single', {
             method: 'POST',
             body: JSON.stringify({
               track: spotifyTrack,
@@ -191,10 +188,11 @@ export const AddToPlaylistModal: React.FC<AddToPlaylistModalProps> = ({
               onSpotifyTrackDownloaded?.(spotifyTrack, res.track);
               onUpdated?.();
 
+              addTrackToOfflinePlaylist(-1, res.track);
+              const isReadyOnServer = !res.downloading && res.track.is_downloaded !== false && res.track.is_downloaded !== 0;
               const shouldCache = shouldTrackBeCachedOffline(res.track.id, -1, [...currentLiked, res.track.id]);
-              if (shouldCache) {
+              if (shouldCache && isReadyOnServer) {
                 await useOfflineStore.getState().cacheTrack(res.track);
-                addTrackToOfflinePlaylist(-1, res.track);
               }
             }
           }).catch((err) => {
@@ -335,7 +333,7 @@ export const AddToPlaylistModal: React.FC<AddToPlaylistModalProps> = ({
           )
         );
 
-        apiRequest<{ success: boolean; track: Track }>('/tracks/download-single', {
+        apiRequest<{ success: boolean; track: Track; downloading?: boolean }>('/tracks/download-single', {
           method: 'POST',
           body: JSON.stringify({
             track: spotifyTrack,
@@ -350,8 +348,9 @@ export const AddToPlaylistModal: React.FC<AddToPlaylistModalProps> = ({
             onSpotifyTrackDownloaded?.(spotifyTrack, res.track);
             onUpdated?.();
 
+            const isReadyOnServer = !res.downloading && res.track.is_downloaded !== false && res.track.is_downloaded !== 0;
             const shouldCache = shouldTrackBeCachedOffline(res.track.id, playlist.id, usePlayerStore.getState().likedTrackIds);
-            if (shouldCache) {
+            if (shouldCache && isReadyOnServer) {
               useOfflineStore.getState().cacheTrack(res.track).catch(() => {});
             }
           }

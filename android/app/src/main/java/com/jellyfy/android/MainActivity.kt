@@ -512,8 +512,8 @@ class MainActivity : AppCompatActivity(), NativeAudioBridgeHandler {
         emitJsEvent(payload)
     }
 
-    private fun emitJsEvent(payload: JSONObject) {
-        if (!isPageReady) return
+    private fun emitJsEvent(payload: JSONObject, allowBeforePageFinished: Boolean = false) {
+        if (!isPageReady && (!allowBeforePageFinished || mainFrameLoadFailed)) return
         val escaped = JSONObject.quote(payload.toString())
         runOnUiThread {
             if (!isDestroyed) {
@@ -733,12 +733,15 @@ class MainActivity : AppCompatActivity(), NativeAudioBridgeHandler {
         runOnUiThread {
             val currentUrl = webView.url?.let { runCatching { Uri.parse(it) }.getOrNull() }
             if (currentUrl == null || !isAllowedServerOrigin(currentUrl)) {
-                emitJsEvent(JSONObject().apply {
-                    put("type", "offlineTrackResult")
-                    put("requestId", requestId)
-                    put("trackId", trackId)
-                    put("ok", false)
-                })
+                emitJsEvent(
+                    JSONObject().apply {
+                        put("type", "offlineTrackResult")
+                        put("requestId", requestId)
+                        put("trackId", trackId)
+                        put("ok", false)
+                    },
+                    allowBeforePageFinished = true
+                )
                 return@runOnUiThread
             }
             lifecycleScope.launch(Dispatchers.IO) {
@@ -750,12 +753,15 @@ class MainActivity : AppCompatActivity(), NativeAudioBridgeHandler {
                     token = token,
                     isAllowedOrigin = { uri -> isAllowedServerOrigin(uri) }
                 )
-                emitJsEvent(JSONObject().apply {
-                    put("type", "offlineTrackResult")
-                    put("requestId", requestId)
-                    put("trackId", trackId)
-                    put("ok", ok)
-                })
+                emitJsEvent(
+                    JSONObject().apply {
+                        put("type", "offlineTrackResult")
+                        put("requestId", requestId)
+                        put("trackId", trackId)
+                        put("ok", ok)
+                    },
+                    allowBeforePageFinished = true
+                )
             }
         }
     }

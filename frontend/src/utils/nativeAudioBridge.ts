@@ -464,6 +464,9 @@ export function nativeCacheOfflineTrack(
   if (signal?.aborted) {
     return Promise.resolve(false);
   }
+  if (nativeIsTrackCachedOffline(trackId)) {
+    return Promise.resolve(true);
+  }
 
   ensureNativeEventDispatcher();
 
@@ -473,10 +476,15 @@ export function nativeCacheOfflineTrack(
 
   return new Promise<boolean>((resolve) => {
     let settled = false;
+    let pollTimer: ReturnType<typeof setInterval> | null = null;
     const finish = (ok: boolean) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      if (pollTimer !== null) {
+        clearInterval(pollTimer);
+        pollTimer = null;
+      }
       pendingOfflineRequests.delete(requestId);
       if (signal) signal.removeEventListener('abort', onAbort);
       resolve(ok);
@@ -489,7 +497,21 @@ export function nativeCacheOfflineTrack(
       finish(false);
     };
 
+    // Guard against v1.0.4 Android APK dropping offlineTrackResult if emitted before onPageFinished
+    if (typeof document !== 'undefined' && document.readyState !== 'complete') {
+      pollTimer = setInterval(() => {
+        if (nativeIsTrackCachedOffline(trackId)) {
+          finish(true);
+        }
+      }, 1500);
+    }
+
     const timer = setTimeout(() => {
+      // Double-check native store before treating as timeout in case the JS callback event was dropped
+      if (nativeIsTrackCachedOffline(trackId)) {
+        finish(true);
+        return;
+      }
       try {
         window.JellyfyNativeAudio?.cancelOfflineTrack?.(requestId);
       } catch {}

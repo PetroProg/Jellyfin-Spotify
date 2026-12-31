@@ -96,7 +96,7 @@ self.addEventListener('message', (event) => {
             const track = tracks[i];
             if (!track || !track.id || track.id <= 0) continue;
             const streamUrl = `/api/stream/${track.id}`;
-            const existing = await cache.match(streamUrl);
+            const existing = await cache.match(streamUrl, { ignoreVary: true });
 
             let cachedOk = Boolean(existing);
             if (!existing) {

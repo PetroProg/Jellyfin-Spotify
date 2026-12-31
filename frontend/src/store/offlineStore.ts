@@ -16,6 +16,7 @@ import {
   partitionCachedTracks,
   clearFailedTrackCooldowns,
   isTrackInFailedCooldown,
+  isTrackDownloadInFlight,
   isTrackCached,
   markPlaylistDownloaded,
   addCachedTrackId,
@@ -53,8 +54,10 @@ interface OfflineStoreState {
 
 // Active abort controllers for cancellable in-flight window downloads
 const activeAbortControllers = new Map<number, AbortController>();
+const pendingStartPlaylists = new Set<number>();
 const activeSyncPlaylists = new Set<number>();
 let isSyncingAllPlaylists = false;
+let isResumingPendingDownloads = false;
 
 async function runQueueWorker(playlistId: number, tracks: Track[], playlist?: Playlist): Promise<void> {
   if (activeAbortControllers.has(playlistId)) return;
@@ -63,10 +66,10 @@ async function runQueueWorker(playlistId: number, tracks: Track[], playlist?: Pl
   activeAbortControllers.set(playlistId, abortController);
 
   try {
-    const validTracks = tracks.filter((t) => t && t.id > 0);
+    const validTracks = tracks.filter((t) => t && t.id > 0 && t.is_downloaded !== false && t.is_downloaded !== 0);
     const { missingTracks, cachedCount } = await partitionCachedTracks(validTracks);
     let done = cachedCount;
-    const total = validTracks.length;
+    const total = cachedCount + missingTracks.length;
 
     useOfflineStore.getState().updateProgress(playlistId, done, total);
 
@@ -170,72 +173,88 @@ export const useOfflineStore = create<OfflineStoreState>((set, get) => ({
   startDownload: async (playlistId: number, tracks: Track[], playlist?: Playlist) => {
     const validTracks = (tracks || []).filter((t) => t && t.id > 0);
     if (validTracks.length === 0) return;
-    if (get().progress[playlistId]?.inProgress || activeAbortControllers.has(playlistId)) return;
-
-    // Reset any previous failure cooldowns since the user explicitly initiated download
-    clearFailedTrackCooldowns(validTracks);
-
-    // 1. Immediately save playlist metadata to offline cache for instant UI display
-    if (playlist) {
-      saveOfflinePlaylistData(playlist, validTracks, false);
-    }
-
-    // 2. Check which tracks are already on the device vs missing
-    const { missingTracks, cachedCount } = await partitionCachedTracks(validTracks);
-    if (missingTracks.length === 0) {
-      markPlaylistDownloaded(playlistId);
-      removeDownloadQueueItem(playlistId);
-      if (playlist) {
-        saveOfflinePlaylistData(playlist, validTracks, true);
-      }
-      set({ downloadedIds: getOfflinePlaylistIds() });
-      const name = playlist?.name ? td(playlist.name) : tr('Playlist', 'Плейлист');
-      toast.success(
-        tr(`All tracks of "${name}" are already on your device`, `Все треки «${name}» уже скачаны на устройство`)
-      );
+    if (
+      pendingStartPlaylists.has(playlistId) ||
+      get().progress[playlistId]?.inProgress ||
+      activeAbortControllers.has(playlistId) ||
+      activeSyncPlaylists.has(playlistId)
+    ) {
       return;
     }
 
-    // 3. Persist download task into localStorage queue so closing the app does not lose intent
-    const queue = getDownloadQueue();
-    queue[playlistId] = {
-      playlistId,
-      playlist,
-      tracks: validTracks,
-      startedAt: Date.now(),
-      totalTracks: validTracks.length,
-      status: 'downloading',
-    };
-    saveDownloadQueue(queue);
+    pendingStartPlaylists.add(playlistId);
+    try {
+      // Reset any previous failure cooldowns since the user explicitly initiated download
+      clearFailedTrackCooldowns(validTracks);
 
-    set((state) => ({
-      progress: {
-        ...state.progress,
-        [playlistId]: { inProgress: true, done: cachedCount, total: validTracks.length },
-      },
-    }));
-
-    // 4. Try standard Background Fetch API (Web/PWA only; Android APK uses native permanent offline storage)
-    if (!supportsNativeOfflineStorage()) {
-      const usedBgFetch = await tryStartBackgroundFetch(playlistId, missingTracks, playlist?.name);
-      if (usedBgFetch) {
-        queue[playlistId].usedBackgroundFetch = true;
-        saveDownloadQueue(queue);
+      // 1. Immediately save playlist metadata to offline cache for instant UI display
+      if (playlist) {
+        saveOfflinePlaylistData(playlist, validTracks, false);
       }
 
-      // 5. Run coordinated queue worker in main thread (only delegating to SW if tab is hidden)
-      if (typeof document !== 'undefined' && document.visibilityState === 'hidden' && navigator.serviceWorker?.controller) {
-        navigator.serviceWorker.controller.postMessage({
-          type: 'CACHE_TRACKS_IN_BACKGROUND',
-          playlistId,
-          tracks: missingTracks,
-          initialDone: cachedCount,
-          totalTracks: validTracks.length,
-        });
+      // 2. Check which tracks are already on the device vs missing
+      const { missingTracks, cachedCount } = await partitionCachedTracks(validTracks);
+      if (missingTracks.length === 0) {
+        markPlaylistDownloaded(playlistId);
+        removeDownloadQueueItem(playlistId);
+        if (playlist) {
+          saveOfflinePlaylistData(playlist, validTracks, true);
+        }
+        set({ downloadedIds: getOfflinePlaylistIds() });
+        const name = playlist?.name ? td(playlist.name) : tr('Playlist', 'Плейлист');
+        toast.success(
+          tr(`All tracks of "${name}" are already on your device`, `Все треки «${name}» уже скачаны на устройство`)
+        );
+        return;
       }
+
+      const effectiveTotal = cachedCount + missingTracks.length;
+
+      // 3. Persist download task into localStorage queue so closing the app does not lose intent
+      const queue = getDownloadQueue();
+      queue[playlistId] = {
+        playlistId,
+        playlist,
+        tracks: validTracks,
+        startedAt: Date.now(),
+        totalTracks: effectiveTotal,
+        status: 'downloading',
+      };
+      saveDownloadQueue(queue);
+
+      set((state) => ({
+        progress: {
+          ...state.progress,
+          [playlistId]: { inProgress: true, done: cachedCount, total: effectiveTotal },
+        },
+      }));
+
+      // 4. Web/PWA: use Background Fetch when tab is hidden or hand off to SW; avoid double-downloading with runQueueWorker
+      if (!supportsNativeOfflineStorage()) {
+        if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+          const usedBgFetch = await tryStartBackgroundFetch(playlistId, missingTracks, playlist?.name);
+          if (usedBgFetch) {
+            queue[playlistId].usedBackgroundFetch = true;
+            saveDownloadQueue(queue);
+            return;
+          }
+          if (navigator.serviceWorker?.controller) {
+            navigator.serviceWorker.controller.postMessage({
+              type: 'CACHE_TRACKS_IN_BACKGROUND',
+              playlistId,
+              tracks: missingTracks,
+              initialDone: cachedCount,
+              totalTracks: effectiveTotal,
+            });
+            return;
+          }
+        }
+      }
+
+      runQueueWorker(playlistId, validTracks, playlist);
+    } finally {
+      pendingStartPlaylists.delete(playlistId);
     }
-
-    runQueueWorker(playlistId, validTracks, playlist);
   },
 
   removeDownload: async (playlistId: number, tracks: Track[]) => {
@@ -278,53 +297,63 @@ export const useOfflineStore = create<OfflineStoreState>((set, get) => ({
   },
 
   resumePendingDownloads: async () => {
+    if (isResumingPendingDownloads) return;
     const queue = getDownloadQueue();
     const queuedIds = Object.keys(queue).map(Number);
     if (queuedIds.length === 0) return;
 
-    for (const pId of queuedIds) {
-      const item = queue[pId];
-      if (!item || !item.tracks || item.tracks.length === 0) {
-        removeDownloadQueueItem(pId);
-        continue;
-      }
-
-      if (activeAbortControllers.has(pId) || activeSyncPlaylists.has(pId)) {
-        continue;
-      }
-
-      const validTracks = item.tracks.filter((t) => t && t.id > 0);
-      const total = validTracks.length;
-      const { missingTracks, cachedCount } = await partitionCachedTracks(validTracks);
-      const actionableMissing = missingTracks.filter((t) => !isTrackInFailedCooldown(t.id));
-
-      if (cachedCount >= total || actionableMissing.length === 0) {
-        // All downloadable tracks finished! Cleanly finalize and remove from queue so it never restarts
-        markPlaylistDownloaded(pId);
-        removeDownloadQueueItem(pId);
-        if (item.playlist) {
-          saveOfflinePlaylistData(item.playlist, validTracks, true);
+    isResumingPendingDownloads = true;
+    try {
+      for (const pId of queuedIds) {
+        const item = queue[pId];
+        if (!item || !item.tracks || item.tracks.length === 0) {
+          removeDownloadQueueItem(pId);
+          continue;
         }
 
-        set((state) => {
-          const nextProgress = { ...state.progress };
-          delete nextProgress[pId];
-          return {
-            downloadedIds: getOfflinePlaylistIds(),
-            progress: nextProgress,
-          };
-        });
-      } else {
-        // Partially downloaded - resume only the missing tracks
-        set((state) => ({
-          progress: {
-            ...state.progress,
-            [pId]: { inProgress: true, done: cachedCount, total },
-          },
-        }));
+        if (activeAbortControllers.has(pId) || activeSyncPlaylists.has(pId) || pendingStartPlaylists.has(pId)) {
+          continue;
+        }
 
-        runQueueWorker(pId, validTracks, item.playlist);
+        const validTracks = item.tracks.filter((t) => t && t.id > 0);
+        const { missingTracks, cachedCount } = await partitionCachedTracks(validTracks);
+        const actionableMissing = missingTracks.filter(
+          (t) => !isTrackInFailedCooldown(t.id) && !isTrackDownloadInFlight(t.id)
+        );
+        const effectiveTotal = cachedCount + missingTracks.length;
+
+        if (missingTracks.length === 0 || actionableMissing.length === 0) {
+          // All downloadable tracks finished! Cleanly finalize and remove from queue so it never restarts
+          if (missingTracks.length === 0) {
+            markPlaylistDownloaded(pId);
+            removeDownloadQueueItem(pId);
+            if (item.playlist) {
+              saveOfflinePlaylistData(item.playlist, validTracks, true);
+            }
+          }
+
+          set((state) => {
+            const nextProgress = { ...state.progress };
+            delete nextProgress[pId];
+            return {
+              downloadedIds: getOfflinePlaylistIds(),
+              progress: nextProgress,
+            };
+          });
+        } else {
+          // Partially downloaded - resume only the missing tracks
+          set((state) => ({
+            progress: {
+              ...state.progress,
+              [pId]: { inProgress: true, done: cachedCount, total: effectiveTotal },
+            },
+          }));
+
+          runQueueWorker(pId, validTracks, item.playlist);
+        }
       }
+    } finally {
+      isResumingPendingDownloads = false;
     }
   },
 
@@ -333,26 +362,32 @@ export const useOfflineStore = create<OfflineStoreState>((set, get) => ({
     if (
       get().progress[playlistId]?.inProgress ||
       activeAbortControllers.has(playlistId) ||
+      pendingStartPlaylists.has(playlistId) ||
       activeSyncPlaylists.has(playlistId)
     ) {
       return;
     }
 
-    const validTracks = tracks.filter((t) => t && t.id > 0);
-    if (playlist) {
-      saveOfflinePlaylistData(playlist, validTracks);
-    }
-
-    // Check if there are any actionable missing tracks BEFORE showing any progress bar!
-    const { missingTracks } = await partitionCachedTracks(validTracks);
-    const actionableMissing = missingTracks.filter((t) => !isTrackInFailedCooldown(t.id));
-    if (actionableMissing.length === 0) {
-      return;
-    }
-
+    // Claim sync lock SYNCHRONOUSLY before any await so concurrent callers cannot double-sync the same playlist
     activeSyncPlaylists.add(playlistId);
+    let showedProgress = false;
     try {
+      const validTracks = tracks.filter((t) => t && t.id > 0);
+      if (playlist) {
+        saveOfflinePlaylistData(playlist, validTracks);
+      }
+
+      // Check if there are any actionable missing tracks BEFORE showing any progress bar!
+      const { missingTracks } = await partitionCachedTracks(validTracks);
+      const actionableMissing = missingTracks.filter(
+        (t) => !isTrackInFailedCooldown(t.id) && !isTrackDownloadInFlight(t.id)
+      );
+      if (actionableMissing.length === 0) {
+        return;
+      }
+
       await syncDownloadedPlaylist(playlistId, validTracks, playlist, (done, total) => {
+        showedProgress = true;
         set((state) => ({
           progress: {
             ...state.progress,
@@ -364,11 +399,13 @@ export const useOfflineStore = create<OfflineStoreState>((set, get) => ({
       console.warn(`[OfflineStore] syncPlaylist error:`, err);
     } finally {
       activeSyncPlaylists.delete(playlistId);
-      set((state) => {
-        const nextProgress = { ...state.progress };
-        delete nextProgress[playlistId];
-        return { progress: nextProgress };
-      });
+      if (showedProgress) {
+        set((state) => {
+          const nextProgress = { ...state.progress };
+          delete nextProgress[playlistId];
+          return { progress: nextProgress };
+        });
+      }
     }
   },
 
@@ -410,8 +447,12 @@ export const useOfflineStore = create<OfflineStoreState>((set, get) => ({
               { silentOffline: true }
             );
             const plTracks = data.upToDate ? (cachedPl?.tracks || []) : (data.tracks || []);
+            const plMeta = data.playlist || cachedPl?.playlist;
             if (plTracks.length > 0) {
-              await get().syncPlaylist(pId, plTracks, data.playlist || cachedPl?.playlist);
+              if (!data.upToDate && plMeta) {
+                saveOfflinePlaylistData(plMeta, plTracks, false, data.version);
+              }
+              await get().syncPlaylist(pId, plTracks, plMeta);
             }
           }
         } catch (err) {

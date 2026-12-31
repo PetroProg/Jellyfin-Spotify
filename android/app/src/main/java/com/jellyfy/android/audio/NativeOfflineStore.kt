@@ -19,6 +19,7 @@ object NativeOfflineStore {
 
     private val cachedTrackIds = ConcurrentHashMap.newKeySet<Long>()
     private val activeCalls = ConcurrentHashMap<String, Call>()
+    private val trackLocks = ConcurrentHashMap<Long, Any>()
 
     @Volatile
     private var initialized = false
@@ -135,75 +136,80 @@ object NativeOfflineStore {
             return true
         }
 
-        AudioCacheHolder.updateAuth(token, streamUrl)
-
-        val targetFile = fileForTrack(context, trackId)
-        val tmpFile = File(getOfflineDir(context), "track_${trackId}_${System.currentTimeMillis()}.tmp")
-
-        val reqBuilder = Request.Builder()
-            .url(streamUrl)
-            .header("User-Agent", "JellyfyAndroid/1.0")
-        if (token.isNotBlank()) {
-            reqBuilder.header("Authorization", "Bearer $token")
-        }
-
-        val call = AudioCacheHolder.getOkHttpClient().newCall(reqBuilder.build())
-        activeCalls[requestId] = call
-
-        return try {
-            call.execute().use { resp ->
-                if (!resp.isSuccessful || resp.code != 200) {
-                    return false
-                }
-                if (resp.header("X-Stream-Partial") == "1") {
-                    return false
-                }
-                val body = resp.body ?: return false
-                val contentLength = body.contentLength()
-                if (contentLength in 1..MIN_VALID_BYTES) {
-                    return false
-                }
-
-                var totalWritten = 0L
-                body.byteStream().use { input ->
-                    FileOutputStream(tmpFile).use { output ->
-                        val buffer = ByteArray(64 * 1024)
-                        while (true) {
-                            if (call.isCanceled()) {
-                                return false
-                            }
-                            val read = input.read(buffer)
-                            if (read <= 0) break
-                            output.write(buffer, 0, read)
-                            totalWritten += read
-                        }
-                        output.flush()
-                    }
-                }
-
-                if (call.isCanceled() || totalWritten <= MIN_VALID_BYTES) {
-                    return false
-                }
-                if (contentLength > 0L && totalWritten < contentLength) {
-                    return false
-                }
-
-                if (targetFile.exists()) {
-                    targetFile.delete()
-                }
-                if (!tmpFile.renameTo(targetFile)) {
-                    tmpFile.copyTo(targetFile, overwrite = true)
-                    tmpFile.delete()
-                }
-                cachedTrackIds.add(trackId)
-                true
+        val lock = trackLocks.computeIfAbsent(trackId) { Any() }
+        synchronized(lock) {
+            if (hasTrack(context, trackId)) {
+                return true
             }
-        } catch (_: Exception) {
-            false
-        } finally {
-            activeCalls.remove(requestId)
-            if (tmpFile.exists()) {
-                runCatching { tmpFile.delete() }
+
+            AudioCacheHolder.updateAuth(token, streamUrl)
+
+            val targetFile = fileForTrack(context, trackId)
+            val tmpFile = File(getOfflineDir(context), "track_${trackId}_${System.nanoTime()}.tmp")
+
+            val reqBuilder = Request.Builder()
+                .url(streamUrl)
+                .header("User-Agent", "JellyfyAndroid/1.0")
+            if (token.isNotBlank()) {
+                reqBuilder.header("Authorization", "Bearer $token")
+            }
+
+            val call = AudioCacheHolder.getOkHttpClient().newCall(reqBuilder.build())
+            activeCalls[requestId] = call
+
+            return try {
+                call.execute().use { resp ->
+                    if (!resp.isSuccessful || resp.code != 200) {
+                        return false
+                    }
+                    if (resp.header("X-Stream-Partial") == "1") {
+                        return false
+                    }
+                    val body = resp.body ?: return false
+                    val contentLength = body.contentLength()
+                    if (contentLength in 1..MIN_VALID_BYTES) {
+                        return false
+                    }
+
+                    var totalWritten = 0L
+                    body.byteStream().use { input ->
+                        FileOutputStream(tmpFile).use { output ->
+                            val buffer = ByteArray(64 * 1024)
+                            while (true) {
+                                if (call.isCanceled()) {
+                                    return false
+                                }
+                                val read = input.read(buffer)
+                                if (read <= 0) break
+                                output.write(buffer, 0, read)
+                                totalWritten += read
+                            }
+                            output.flush()
+                        }
+                    }
+
+                    if (call.isCanceled() || totalWritten <= MIN_VALID_BYTES) {
+                        return false
+                    }
+                    if (contentLength > 0L && totalWritten < contentLength) {
+                        return false
+                    }
+
+                    // POSIX atomic replace: never delete targetFile before rename so concurrent readers never see a gap
+                    if (!tmpFile.renameTo(targetFile)) {
+                        tmpFile.copyTo(targetFile, overwrite = true)
+                        tmpFile.delete()
+                    }
+                    cachedTrackIds.add(trackId)
+                    true
+                }
+            } catch (_: Exception) {
+                false
+            } finally {
+                activeCalls.remove(requestId)
+                if (tmpFile.exists()) {
+                    runCatching { tmpFile.delete() }
+                }
             }
         }
     }

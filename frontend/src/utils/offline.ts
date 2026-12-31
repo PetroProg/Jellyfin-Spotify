@@ -33,10 +33,14 @@ export const DAILY_MIXES_CACHE_KEY = 'jellyfy_daily_mixes_cache';
 export const DAILY_MIXES_VERSION_KEY = 'jellyfy_daily_mixes_version';
 export const DOWNLOAD_QUEUE_KEY = 'jellyfy_download_queue';
 
-// Automatically purge outdated audio caches (v1 and v2) that may contain stale or mismatched audio
+// Automatically purge outdated audio caches (v1 and v2) that may contain stale or mismatched audio.
+// On Android APK v1.0.4+, also purge legacy WebView CacheStorage v3 since ExoPlayer uses NativeOfflineStore exclusively.
 if (typeof window !== 'undefined' && 'caches' in window) {
   caches.delete(LEGACY_CACHE_NAME).catch(() => {});
   caches.delete(LEGACY_CACHE_NAME_V2).catch(() => {});
+  if (supportsNativeOfflineStorage()) {
+    caches.delete(CACHE_NAME).catch(() => {});
+  }
   try {
     localStorage.removeItem('jellyfy_cached_track_ids_v2');
   } catch (_) {}
@@ -65,6 +69,22 @@ export const CACHED_TRACK_IDS_KEY = 'jellyfy_cached_track_ids_v3';
 const cachedTrackIdSet = new Set<number>();
 let isCachedTrackIdSetInitialized = false;
 
+// Global per-track in-flight download deduplication registries
+const inFlightTrackDownloads = new Map<number, Promise<boolean>>();
+const inFlightTrackRetries = new Map<number, Promise<boolean>>();
+
+export function isTrackDownloadInFlight(trackId: number): boolean {
+  if (!trackId || trackId <= 0) return false;
+  return inFlightTrackDownloads.has(Number(trackId)) || inFlightTrackRetries.has(Number(trackId));
+}
+
+function persistCachedTrackIdSet(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.setItem(CACHED_TRACK_IDS_KEY, JSON.stringify(Array.from(cachedTrackIdSet)));
+  } catch (_) {}
+}
+
 export function initCachedTrackIdSet(): Set<number> {
   if (isCachedTrackIdSetInitialized) return cachedTrackIdSet;
   if (typeof window === 'undefined') return cachedTrackIdSet;
@@ -87,19 +107,19 @@ export function initCachedTrackIdSet(): Set<number> {
 export function addCachedTrackId(trackId: number): void {
   if (!trackId || typeof window === 'undefined') return;
   initCachedTrackIdSet();
-  cachedTrackIdSet.add(Number(trackId));
-  try {
-    localStorage.setItem(CACHED_TRACK_IDS_KEY, JSON.stringify(Array.from(cachedTrackIdSet)));
-  } catch (_) {}
+  const id = Number(trackId);
+  if (cachedTrackIdSet.has(id)) return;
+  cachedTrackIdSet.add(id);
+  persistCachedTrackIdSet();
 }
 
 export function removeCachedTrackId(trackId: number): void {
   if (!trackId || typeof window === 'undefined') return;
   initCachedTrackIdSet();
-  cachedTrackIdSet.delete(Number(trackId));
-  try {
-    localStorage.setItem(CACHED_TRACK_IDS_KEY, JSON.stringify(Array.from(cachedTrackIdSet)));
-  } catch (_) {}
+  const id = Number(trackId);
+  if (!cachedTrackIdSet.has(id)) return;
+  cachedTrackIdSet.delete(id);
+  persistCachedTrackIdSet();
 }
 
 export function isTrackDownloadedLocally(trackId: number): boolean {
@@ -248,10 +268,22 @@ export function saveOfflinePlaylistData(
 ): void {
   try {
     const key = `${OFFLINE_PLAYLIST_PREFIX}${playlist.id}`;
+    let resolvedVersion = version;
+    if (resolvedVersion === undefined) {
+      const fromPl = (playlist as any)?.version;
+      if (fromPl) {
+        resolvedVersion = fromPl;
+      } else {
+        const prev = getMetaCache<any>(key);
+        if (prev?.version && Array.isArray(prev.tracks) && prev.tracks.length === tracks.length) {
+          resolvedVersion = prev.version;
+        }
+      }
+    }
     const payload = {
       playlist,
       tracks,
-      version: version || (playlist as any)?.version,
+      version: resolvedVersion,
       updatedAt: Date.now(),
     };
     setMetaCache(key, payload);
@@ -519,51 +551,88 @@ export async function partitionCachedTracks(tracks: Track[]): Promise<{
   cachedCount: number;
 }> {
   if (typeof window === 'undefined' || !tracks || tracks.length === 0) {
-    return { cachedTracks: [], missingTracks: tracks || [], cachedCount: 0 };
+    return { cachedTracks: [], missingTracks: [], cachedCount: 0 };
   }
+
+  // Deduplicate tracks by ID and skip tracks still downloading on the server (is_downloaded === 0/false)
+  const uniqueDownloadable: Track[] = [];
+  const seenIds = new Set<number>();
+  for (const track of tracks) {
+    if (!track || !track.id || track.id <= 0) continue;
+    const id = Number(track.id);
+    if (seenIds.has(id)) continue;
+    seenIds.add(id);
+    if (track.is_downloaded === false || track.is_downloaded === 0) continue;
+    uniqueDownloadable.push(track);
+  }
+
+  if (uniqueDownloadable.length === 0) {
+    return { cachedTracks: [], missingTracks: [], cachedCount: 0 };
+  }
+
+  initCachedTrackIdSet();
+  let idSetDirty = false;
 
   // Native Android permanent offline storage path (0ms lookup, directly readable by ExoPlayer offline)
   if (supportsNativeOfflineStorage()) {
     const nativeSet = new Set<number>(nativeGetOfflineCachedIds());
     const cachedTracks: Track[] = [];
     const missingTracks: Track[] = [];
-    for (const track of tracks) {
-      if (!track || !track.id || track.id <= 0) continue;
-      if (nativeSet.has(track.id) || nativeIsTrackCachedOffline(track.id)) {
-        addCachedTrackId(track.id);
+    for (const track of uniqueDownloadable) {
+      const id = Number(track.id);
+      if (nativeSet.has(id) || nativeIsTrackCachedOffline(id)) {
+        if (!cachedTrackIdSet.has(id)) {
+          cachedTrackIdSet.add(id);
+          idSetDirty = true;
+        }
         cachedTracks.push(track);
       } else {
-        removeCachedTrackId(track.id);
+        if (cachedTrackIdSet.has(id)) {
+          cachedTrackIdSet.delete(id);
+          idSetDirty = true;
+        }
         missingTracks.push(track);
       }
     }
+    if (idSetDirty) persistCachedTrackIdSet();
     return { cachedTracks, missingTracks, cachedCount: cachedTracks.length };
   }
 
   if (!('caches' in window)) {
-    return { cachedTracks: [], missingTracks: tracks || [], cachedCount: 0 };
+    return { cachedTracks: [], missingTracks: uniqueDownloadable, cachedCount: 0 };
   }
   try {
     const cache = await caches.open(CACHE_NAME);
     const cachedTracks: Track[] = [];
     const missingTracks: Track[] = [];
 
-    for (const track of tracks) {
-      if (!track || !track.id || track.id <= 0) continue;
-      if (activeBlobUrls.has(track.id)) {
-        addCachedTrackId(track.id);
+    for (const track of uniqueDownloadable) {
+      const id = Number(track.id);
+      if (activeBlobUrls.has(id)) {
+        if (!cachedTrackIdSet.has(id)) {
+          cachedTrackIdSet.add(id);
+          idSetDirty = true;
+        }
         cachedTracks.push(track);
         continue;
       }
-      const match = await cache.match(`/api/stream/${track.id}`);
+      const match = await cache.match(`/api/stream/${id}`, { ignoreVary: true });
       if (match) {
-        addCachedTrackId(track.id);
+        if (!cachedTrackIdSet.has(id)) {
+          cachedTrackIdSet.add(id);
+          idSetDirty = true;
+        }
         cachedTracks.push(track);
       } else {
-        removeCachedTrackId(track.id);
+        if (cachedTrackIdSet.has(id)) {
+          cachedTrackIdSet.delete(id);
+          idSetDirty = true;
+        }
         missingTracks.push(track);
       }
     }
+
+    if (idSetDirty) persistCachedTrackIdSet();
 
     return {
       cachedTracks,
@@ -571,7 +640,7 @@ export async function partitionCachedTracks(tracks: Track[]): Promise<{
       cachedCount: cachedTracks.length,
     };
   } catch {
-    return { cachedTracks: [], missingTracks: tracks, cachedCount: 0 };
+    return { cachedTracks: [], missingTracks: uniqueDownloadable, cachedCount: 0 };
   }
 }
 
@@ -686,7 +755,7 @@ export async function getCachedTrackUrl(trackId: number): Promise<string | null>
 
   try {
     const cache = await caches.open(CACHE_NAME);
-    const match = await cache.match(`/api/stream/${trackId}`);
+    const match = await cache.match(`/api/stream/${trackId}`, { ignoreVary: true });
     if (match) {
       const contentType = match.headers.get('content-type') || '';
       if (typeof navigator !== 'undefined' && navigator.onLine) {
@@ -741,7 +810,7 @@ export async function isTrackCached(trackId: number): Promise<boolean> {
 
   try {
     const cache = await caches.open(CACHE_NAME);
-    const match = await cache.match(`/api/stream/${trackId}`);
+    const match = await cache.match(`/api/stream/${trackId}`, { ignoreVary: true });
     if (match) {
       const contentType = match.headers.get('content-type') || '';
       if (typeof navigator !== 'undefined' && navigator.onLine && contentType.includes('audio/mp4')) {
@@ -770,128 +839,160 @@ export async function cacheTrackOffline(
 ): Promise<boolean> {
   if (typeof window === 'undefined' || !track || !track.id || track.id <= 0) return false;
   if (track.is_downloaded === false || track.is_downloaded === 0) return false;
+  if (externalSignal?.aborted) return false;
 
-  const streamUrl = `/api/stream/${track.id}`;
+  const trackId = Number(track.id);
 
-  // Android APK: download directly into ExoPlayer's permanent native offline store (100% original quality, zero WebView CacheStorage duplication)
-  if (supportsNativeOfflineStorage()) {
-    if (nativeIsTrackCachedOffline(track.id)) {
-      addCachedTrackId(track.id);
-      failedTrackCooldowns.delete(track.id);
-      return true;
+  // Deduplicate concurrent downloads of the same track across playlists, likes, modals, and sync events
+  const existingInFlight = inFlightTrackDownloads.get(trackId);
+  if (existingInFlight) {
+    if (!externalSignal) return existingInFlight;
+    return await new Promise<boolean>((resolve) => {
+      const onAbort = () => resolve(false);
+      externalSignal.addEventListener('abort', onAbort, { once: true });
+      existingInFlight.then(
+        (res) => {
+          externalSignal.removeEventListener('abort', onAbort);
+          resolve(res);
+        },
+        () => {
+          externalSignal.removeEventListener('abort', onAbort);
+          resolve(false);
+        }
+      );
+    });
+  }
+
+  const streamUrl = `/api/stream/${trackId}`;
+
+  const runDownload = async (): Promise<boolean> => {
+    // Android APK: download directly into ExoPlayer's permanent native offline store (100% original quality, zero WebView CacheStorage duplication)
+    if (supportsNativeOfflineStorage()) {
+      if (nativeIsTrackCachedOffline(trackId)) {
+        addCachedTrackId(trackId);
+        failedTrackCooldowns.delete(trackId);
+        return true;
+      }
+      const ok = await nativeCacheOfflineTrack(trackId, streamUrl, Math.max(timeoutMs, 45000), externalSignal);
+      if (ok) {
+        addCachedTrackId(trackId);
+        failedTrackCooldowns.delete(trackId);
+        // Warm cover art into browser image cache non-blockingly
+        if (track.cover_url && !track.cover_url.startsWith('data:') && 'caches' in window) {
+          caches
+            .open('jellyfy-images-cache')
+            .then((imgCache) =>
+              imgCache.match(track.cover_url!).then((m) => {
+                if (!m) {
+                  fetch(track.cover_url!, { signal: AbortSignal.timeout(6000) })
+                    .then((cRes) => {
+                      if (cRes.ok) imgCache.put(track.cover_url!, cRes);
+                    })
+                    .catch(() => {});
+                }
+              })
+            )
+            .catch(() => {});
+        }
+        return true;
+      }
+      if (!externalSignal?.aborted) {
+        recordTrackDownloadFailure(trackId);
+      }
+      return false;
     }
-    const ok = await nativeCacheOfflineTrack(track.id, streamUrl, Math.max(timeoutMs, 45000), externalSignal);
-    if (ok) {
-      addCachedTrackId(track.id);
-      failedTrackCooldowns.delete(track.id);
-      // Warm cover art into browser image cache non-blockingly
-      if (track.cover_url && !track.cover_url.startsWith('data:') && 'caches' in window) {
-        caches
-          .open('jellyfy-images-cache')
-          .then((imgCache) =>
-            imgCache.match(track.cover_url!).then((m) => {
-              if (!m) {
+
+    if (!('caches' in window)) return false;
+    try {
+      const cache = await caches.open(CACHE_NAME);
+      const existing = await cache.match(streamUrl, { ignoreVary: true });
+      if (existing) {
+        addCachedTrackId(trackId);
+        failedTrackCooldowns.delete(trackId);
+        return true;
+      }
+
+      if (externalSignal && externalSignal.aborted) {
+        return false;
+      }
+
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+      const onExternalAbort = () => {
+        clearTimeout(timer);
+        controller.abort();
+      };
+
+      if (externalSignal) {
+        externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+      }
+
+      try {
+        // Explicitly request full file without Range headers to obtain clean 200 response
+        const res = await fetch(streamUrl, {
+          signal: controller.signal,
+          headers: {
+            'Cache-Control': 'no-cache',
+          },
+        });
+
+        if (res.ok && (res.status === 200 || res.status === 0)) {
+          if (res.headers.get('x-stream-partial') === '1') {
+            recordTrackDownloadFailure(trackId);
+            return false;
+          }
+          const contentLen = Number(res.headers.get('content-length') || '0');
+          if (contentLen > 0 && contentLen < 1024) {
+            recordTrackDownloadFailure(trackId);
+            return false;
+          }
+          await cache.put(streamUrl, res);
+          addCachedTrackId(trackId);
+          failedTrackCooldowns.delete(trackId);
+
+          // Preload cover art non-blockingly
+          if (track.cover_url && !track.cover_url.startsWith('data:')) {
+            cache.match(track.cover_url).then((coverMatch) => {
+              if (!coverMatch) {
                 fetch(track.cover_url!, { signal: AbortSignal.timeout(6000) })
                   .then((cRes) => {
-                    if (cRes.ok) imgCache.put(track.cover_url!, cRes);
+                    if (cRes.ok) cache.put(track.cover_url!, cRes);
                   })
                   .catch(() => {});
               }
-            })
-          )
-          .catch(() => {});
+            }).catch(() => {});
+          }
+
+          return true;
+        }
+        recordTrackDownloadFailure(trackId);
+        return false;
+      } finally {
+        clearTimeout(timer);
+        if (externalSignal) {
+          externalSignal.removeEventListener('abort', onExternalAbort);
+        }
       }
-      return true;
-    }
-    if (!externalSignal?.aborted) {
-      recordTrackDownloadFailure(track.id);
-    }
-    return false;
-  }
-
-  if (!('caches' in window)) return false;
-  try {
-    const cache = await caches.open(CACHE_NAME);
-    const existing = await cache.match(streamUrl);
-    if (existing) {
-      addCachedTrackId(track.id);
-      failedTrackCooldowns.delete(track.id);
-      return true;
-    }
-
-    if (externalSignal && externalSignal.aborted) {
+    } catch (err: any) {
+      if (err?.name !== 'AbortError') {
+        console.warn(`[Offline Cache] Error caching track ${track.title}:`, err);
+        recordTrackDownloadFailure(trackId);
+      }
       return false;
     }
+  };
 
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
-
-    const onExternalAbort = () => {
-      clearTimeout(timer);
-      controller.abort();
-    };
-
-    if (externalSignal) {
-      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
-    }
-
-    try {
-      // Explicitly request full file without Range headers to obtain clean 200 response
-      const res = await fetch(streamUrl, {
-        signal: controller.signal,
-        headers: {
-          'Cache-Control': 'no-cache',
-        },
-      });
-
-      if (res.ok && (res.status === 200 || res.status === 0)) {
-        if (res.headers.get('x-stream-partial') === '1') {
-          return false;
-        }
-        const contentLen = Number(res.headers.get('content-length') || '0');
-        if (contentLen > 0 && contentLen < 1024) {
-          recordTrackDownloadFailure(track.id);
-          return false;
-        }
-        await cache.put(streamUrl, res);
-        addCachedTrackId(track.id);
-        failedTrackCooldowns.delete(track.id);
-
-        // Preload cover art non-blockingly
-        if (track.cover_url && !track.cover_url.startsWith('data:')) {
-          cache.match(track.cover_url).then((coverMatch) => {
-            if (!coverMatch) {
-              fetch(track.cover_url!, { signal: AbortSignal.timeout(6000) })
-                .then((cRes) => {
-                  if (cRes.ok) cache.put(track.cover_url!, cRes);
-                })
-                .catch(() => {});
-            }
-          }).catch(() => {});
-        }
-
-        return true;
-      }
-      recordTrackDownloadFailure(track.id);
-      return false;
-    } finally {
-      clearTimeout(timer);
-      if (externalSignal) {
-        externalSignal.removeEventListener('abort', onExternalAbort);
-      }
-    }
-  } catch (err: any) {
-    if (err?.name !== 'AbortError') {
-      console.warn(`[Offline Cache] Error caching track ${track.title}:`, err);
-      recordTrackDownloadFailure(track.id);
-    }
-    return false;
-  }
+  const promise = runDownload().finally(() => {
+    inFlightTrackDownloads.delete(trackId);
+  });
+  inFlightTrackDownloads.set(trackId, promise);
+  return promise;
 }
 
 /**
  * Downloads a single track with automatic retries (useful when a newly liked or imported track
- * is just finishing its server-side download).
+ * is just finishing its server-side download). Deduplicated per track ID.
  */
 export async function cacheTrackWithRetry(
   track: Track,
@@ -899,18 +1000,42 @@ export async function cacheTrackWithRetry(
   delayMs = 2500
 ): Promise<boolean> {
   if (!track || !track.id || track.id <= 0) return false;
-  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-    const ok = await cacheTrackOffline(track);
-    if (ok) {
-      // Also pre-warm into Blob URL RAM if space permits
-      getCachedTrackUrl(track.id).catch(() => {});
+  if (track.is_downloaded === false || track.is_downloaded === 0) return false;
+
+  const trackId = Number(track.id);
+  const existingRetry = inFlightTrackRetries.get(trackId);
+  if (existingRetry) {
+    return existingRetry;
+  }
+
+  const runRetry = async (): Promise<boolean> => {
+    if (await isTrackCached(trackId)) {
       return true;
     }
-    if (attempt < maxAttempts) {
-      await new Promise((r) => setTimeout(r, delayMs * attempt));
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      if (await isTrackCached(trackId)) {
+        return true;
+      }
+      const ok = await cacheTrackOffline(track);
+      if (ok) {
+        // Also pre-warm into Blob URL RAM on Web/PWA (Android APK plays directly from NativeOfflineStore)
+        if (!supportsNativeOfflineStorage()) {
+          getCachedTrackUrl(trackId).catch(() => {});
+        }
+        return true;
+      }
+      if (attempt < maxAttempts) {
+        await new Promise((r) => setTimeout(r, delayMs * attempt));
+      }
     }
-  }
-  return false;
+    return false;
+  };
+
+  const promise = runRetry().finally(() => {
+    inFlightTrackRetries.delete(trackId);
+  });
+  inFlightTrackRetries.set(trackId, promise);
+  return promise;
 }
 
 /**
@@ -986,14 +1111,17 @@ export async function syncDownloadedPlaylist(
   }
 
   const { missingTracks, cachedCount } = await partitionCachedTracks(tracks);
-  const actionableMissing = missingTracks.filter((t) => !isTrackInFailedCooldown(t.id));
+  const actionableMissing = missingTracks.filter(
+    (t) => !isTrackInFailedCooldown(t.id) && !isTrackDownloadInFlight(t.id)
+  );
 
   if (actionableMissing.length === 0) return 0;
 
   let downloadedCount = 0;
   let currentTotalDone = cachedCount;
+  const effectiveTotal = cachedCount + actionableMissing.length;
   if (onProgress) {
-    onProgress(currentTotalDone, tracks.length);
+    onProgress(currentTotalDone, effectiveTotal);
   }
 
   const concurrency = Math.max(1, Math.min(3, getOfflineDownloadConcurrency()));
@@ -1011,13 +1139,19 @@ export async function syncDownloadedPlaylist(
         waitedMs += 1000;
       }
 
+      if (await isTrackCached(t.id)) {
+        currentTotalDone = Math.min(effectiveTotal, currentTotalDone + 1);
+        if (onProgress) onProgress(currentTotalDone, effectiveTotal);
+        continue;
+      }
+
       const success = await cacheTrackOffline(t);
       if (success) {
         downloadedCount++;
-        currentTotalDone = Math.min(tracks.length, currentTotalDone + 1);
+        currentTotalDone = Math.min(effectiveTotal, currentTotalDone + 1);
       }
       if (onProgress) {
-        onProgress(currentTotalDone, tracks.length);
+        onProgress(currentTotalDone, effectiveTotal);
       }
     }
   };
@@ -1061,25 +1195,38 @@ export async function evictTrackOfflineCache(trackId: number): Promise<void> {
  * Removes downloaded playlist and revokes its memory Blob URLs.
  */
 export async function removePlaylistOffline(playlistId: number, tracks: Track[]): Promise<void> {
-  if (supportsNativeOfflineStorage()) {
-    for (const track of tracks) {
-      if (track?.id > 0) {
-        nativeRemoveOfflineTrack(track.id);
-        removeCachedTrackId(track.id);
+  // Preserve audio files that are still referenced by OTHER downloaded playlists (e.g., Liked Songs)
+  const sharedTrackIds = new Set<number>();
+  const otherPlaylistIds = getOfflinePlaylistIds().filter((id) => id !== playlistId);
+  for (const otherId of otherPlaylistIds) {
+    const otherData = getOfflinePlaylistData(otherId);
+    if (otherData?.tracks) {
+      for (const t of otherData.tracks) {
+        if (t?.id > 0) sharedTrackIds.add(Number(t.id));
       }
+    }
+  }
+
+  const tracksToDelete = (tracks || []).filter((t) => t && t.id > 0 && !sharedTrackIds.has(Number(t.id)));
+
+  if (supportsNativeOfflineStorage()) {
+    for (const track of tracksToDelete) {
+      nativeRemoveOfflineTrack(track.id);
+      removeCachedTrackId(track.id);
     }
   }
   if ('caches' in window) {
     const cache = await caches.open(CACHE_NAME);
 
-    for (const track of tracks) {
+    for (const track of tracksToDelete) {
       const streamUrl = `/api/stream/${track.id}`;
-      await cache.delete(streamUrl).catch(() => {});
+      await cache.delete(streamUrl, { ignoreSearch: true }).catch(() => {});
       const blobUrl = activeBlobUrls.get(track.id);
       if (blobUrl) {
         URL.revokeObjectURL(blobUrl);
         activeBlobUrls.delete(track.id);
       }
+      removeCachedTrackId(track.id);
     }
   }
 

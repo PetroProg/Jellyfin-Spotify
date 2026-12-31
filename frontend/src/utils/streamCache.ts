@@ -244,7 +244,7 @@ export async function prefetchTrackToStreamCache(
   try {
     // Skip if already present in permanent offline storage
     const offlineCache = await caches.open(OFFLINE_AUDIO_CACHE_NAME);
-    const offlineMatch = await offlineCache.match(`/api/stream/${track.id}`);
+    const offlineMatch = await offlineCache.match(`/api/stream/${track.id}`, { ignoreVary: true });
     if (offlineMatch) {
       return true;
     }

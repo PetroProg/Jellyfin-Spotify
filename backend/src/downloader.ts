@@ -2976,6 +2976,7 @@ async function redownloadTrackStudioMasterInternal(trackId: number): Promise<{ s
     broadcastToAll({
       type: 'TRACK_UPDATED',
       track: safeTrack,
+      replaced: true,
       resetToStart: true
     });
 

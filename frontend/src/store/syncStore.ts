@@ -9,6 +9,7 @@ import {
   evictTrackOfflineCache,
   isPlaylistDownloaded,
   isTrackDownloadedLocally,
+  isTrackDownloadInFlight,
   addTrackToOfflinePlaylist,
   removeTrackFromOfflinePlaylist,
   cacheTrackWithRetry,
@@ -324,15 +325,32 @@ export const useSyncStore = create<SyncState>((set, get) => {
                     if (data.liked) {
                       if (data.track && data.track.id > 0) {
                         addTrackToOfflinePlaylist(-1, data.track);
-                        if (isPlaylistDownloaded(-1) && !isTrackDownloadedLocally(tId)) {
+                        if (
+                          isPlaylistDownloaded(-1) &&
+                          data.track.is_downloaded !== false &&
+                          data.track.is_downloaded !== 0 &&
+                          !isTrackDownloadedLocally(tId) &&
+                          !isTrackDownloadInFlight(tId)
+                        ) {
                           cacheTrackWithRetry(data.track).catch(() => {});
                         }
-                      } else if (isPlaylistDownloaded(-1) && !isTrackDownloadedLocally(tId)) {
+                      } else if (
+                        isPlaylistDownloaded(-1) &&
+                        !isTrackDownloadedLocally(tId) &&
+                        !isTrackDownloadInFlight(tId)
+                      ) {
                         apiRequest<{ track: Track }>(`/tracks/${tId}`, { silentOffline: true })
                           .then((res) => {
                             if (res?.track) {
                               addTrackToOfflinePlaylist(-1, res.track);
-                              cacheTrackWithRetry(res.track).catch(() => {});
+                              if (
+                                res.track.is_downloaded !== false &&
+                                res.track.is_downloaded !== 0 &&
+                                !isTrackDownloadedLocally(tId) &&
+                                !isTrackDownloadInFlight(tId)
+                              ) {
+                                cacheTrackWithRetry(res.track).catch(() => {});
+                              }
                             }
                           })
                           .catch(() => {});
@@ -362,10 +380,18 @@ export const useSyncStore = create<SyncState>((set, get) => {
               case 'TRACK_UPDATED': {
                 if (data.track && data.track.id) {
                   window.dispatchEvent(new CustomEvent('jellyfy:track_updated', { detail: data.track }));
-                  evictTrackOfflineCache(data.track.id).then(() => {
+                  const wasReplaced = Boolean(data.replaced || data.resetToStart);
+                  if (wasReplaced) {
+                    evictTrackOfflineCache(data.track.id).then(() => {
+                      const pState = usePlayerStore.getState();
+                      pState.reloadCurrentTrackStream(data.track, Boolean(data.resetToStart));
+                    });
+                  } else {
                     const pState = usePlayerStore.getState();
-                    pState.reloadCurrentTrackStream(data.track, Boolean(data.resetToStart));
-                  });
+                    if (pState.currentTrack?.id === data.track.id) {
+                      pState.reloadCurrentTrackStream(data.track, false);
+                    }
+                  }
                 }
                 break;
               }
