@@ -296,6 +296,7 @@ export const Settings: React.FC<SettingsProps> = ({ onBack }) => {
   };
 
   const loadQualityStats = async () => {
+    if (!isAdminAccount) return;
     try {
       setLoadingQualityStats(true);
       const data = await apiRequest<QualityStats>('/tracks/quality-stats');
@@ -443,6 +444,7 @@ export const Settings: React.FC<SettingsProps> = ({ onBack }) => {
   };
 
   const loadSpotifyStatus = async () => {
+    if (!isAdminAccount) return;
     try {
       const data = await apiRequest<SpotifyOAuthStatus>('/spotify/status');
       setSpotifyStatus(data);
@@ -544,32 +546,32 @@ export const Settings: React.FC<SettingsProps> = ({ onBack }) => {
   };
 
   usePageRefresh(async () => {
-    setStreamCacheStats(getStreamCacheStats());
     const tasks: Array<Promise<any>> = [
       getOfflineStorageUsage().then(setCacheSize),
       loadBlacklist(),
-      loadSpotifyStatus(),
       loadMixSchedule(),
       loadMixPreferences(),
-      loadQualityStats(),
     ];
     if (isAdminAccount) {
-      tasks.push(loadAdminListeningStats());
+      setStreamCacheStats(getStreamCacheStats());
+      tasks.push(loadSpotifyStatus(), loadQualityStats(), loadAdminListeningStats());
     }
     await Promise.allSettled(tasks);
   });
 
   useEffect(() => {
     getOfflineStorageUsage().then(setCacheSize);
-    setStreamCacheStats(getStreamCacheStats());
     loadBlacklist();
-    loadSpotifyStatus();
     loadMixSchedule();
     loadMixPreferences();
+  }, [lang]);
+
+  useEffect(() => {
+    if (!isAdminAccount) return;
+    setStreamCacheStats(getStreamCacheStats());
+    loadSpotifyStatus();
     loadQualityStats();
-    if (isAdminAccount) {
-      loadAdminListeningStats();
-    }
+    loadAdminListeningStats();
 
     const params = new URLSearchParams(window.location.search);
     const spSuccess = params.get('spotify_connected');
@@ -589,10 +591,10 @@ export const Settings: React.FC<SettingsProps> = ({ onBack }) => {
       toast.error(spError, t('Spotify Authorization Error', 'Ошибка авторизации Spotify'));
       window.history.replaceState({}, '', window.location.pathname);
     }
-  }, [lang]);
+  }, [isAdminAccount, lang]);
 
   useEffect(() => {
-    if (!spotifyStatus?.isConnected) return;
+    if (!isAdminAccount || !spotifyStatus?.isConnected) return;
 
     const pollLikedJob = async () => {
       try {
@@ -609,10 +611,10 @@ export const Settings: React.FC<SettingsProps> = ({ onBack }) => {
     pollLikedJob();
     const timer = setInterval(pollLikedJob, 2500);
     return () => clearInterval(timer);
-  }, [spotifyStatus?.isConnected]);
+  }, [isAdminAccount, spotifyStatus?.isConnected]);
 
   useEffect(() => {
-    if (!qualityStats?.isRunning && !qualityStats?.progress?.isRunning) return;
+    if (!isAdminAccount || (!qualityStats?.isRunning && !qualityStats?.progress?.isRunning)) return;
     const interval = setInterval(async () => {
       try {
         const data = await apiRequest<QualityStats>('/tracks/quality-stats');
@@ -620,7 +622,7 @@ export const Settings: React.FC<SettingsProps> = ({ onBack }) => {
       } catch (_) {}
     }, 2000);
     return () => clearInterval(interval);
-  }, [qualityStats?.isRunning, qualityStats?.progress?.isRunning]);
+  }, [isAdminAccount, qualityStats?.isRunning, qualityStats?.progress?.isRunning]);
 
   const loadBlacklist = async () => {
     try {
@@ -1301,7 +1303,8 @@ export const Settings: React.FC<SettingsProps> = ({ onBack }) => {
           </form>
         </section>
 
-        {/* 2. Spotify Account Integration */}
+        {/* 2. Spotify Account Integration (Admin only) */}
+        {isAdminAccount && (
         <section className="bg-cat-mantle p-6 rounded-3xl border border-cat-green/30 shadow-lg">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
             <div className="flex items-center gap-3">
@@ -1687,6 +1690,7 @@ export const Settings: React.FC<SettingsProps> = ({ onBack }) => {
             </div>
           </form>
         </section>
+        )}
 
         {/* 2.5 Daily Mixes Nightly Auto-Update */}
         <section className="bg-cat-mantle p-6 rounded-3xl border border-cat-mauve/30 shadow-lg">
@@ -1978,7 +1982,8 @@ export const Settings: React.FC<SettingsProps> = ({ onBack }) => {
           </div>
         </section>
 
-        {/* Audio Quality & Library Upgrade */}
+        {/* Audio Quality & Library Upgrade (Admin only) */}
+        {isAdminAccount && (
         <section className="bg-cat-mantle p-6 rounded-3xl border border-cat-mauve/30 shadow-lg">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
             <div className="flex items-center gap-3">
@@ -2125,6 +2130,7 @@ export const Settings: React.FC<SettingsProps> = ({ onBack }) => {
             </div>
           </div>
         </section>
+        )}
 
         {/* 3. Change Password */}
         <section className="bg-cat-mantle p-6 rounded-3xl border border-cat-surface0/60">
@@ -2187,8 +2193,8 @@ export const Settings: React.FC<SettingsProps> = ({ onBack }) => {
           </form>
         </section>
 
-        {/* 3.5 Remote Streaming & Smart Stream Cache */}
-        {(() => {
+        {/* 3.5 Remote Streaming & Smart Stream Cache (Admin only) */}
+        {isAdminAccount && (() => {
           const netSummary = getNetworkSummary(streamQualityPref, lang);
           const streamUsedMb = (streamCacheStats.sizeBytes / (1024 * 1024)).toFixed(1);
           const qualityOptions: Array<{ id: StreamQualityPreference; title: string; sub: string }> = [

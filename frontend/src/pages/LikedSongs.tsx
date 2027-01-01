@@ -11,6 +11,7 @@ import { ContextMenu } from '../components/ContextMenu';
 import { AddToPlaylistModal } from '../components/AddToPlaylistModal';
 import { ScrollToTopButton } from '../components/ScrollToTopButton';
 import { usePlayerStore } from '../store/playerStore';
+import { useAuthStore } from '../store/authStore';
 import { toast, confirmDialog } from '../store/toastStore';
 import { useI18nStore, formatTrackCount } from '../store/i18nStore';
 import { usePageRefresh } from '../utils/pullRefresh';
@@ -32,6 +33,8 @@ const DEFAULT_LIKED_SORT: PlaylistSortPref = { field: 'date', asc: false };
 export const LikedSongs: React.FC<LikedSongsProps> = ({ onBack }) => {
   const lang = useI18nStore((s) => s.lang);
   const t = useI18nStore((s) => s.t);
+  const user = useAuthStore((s) => s.user);
+  const isAdminAccount = Boolean(user?.is_admin || user?.id === 1);
   const LIKED_PLAYLIST_ID = -1;
   const CACHED_LIKED_TRACKS_KEY = 'jellyfy_cached_liked_tracks';
 
@@ -189,6 +192,13 @@ export const LikedSongs: React.FC<LikedSongsProps> = ({ onBack }) => {
 
   useEffect(() => {
     loadLikes();
+  }, []);
+
+  useEffect(() => {
+    if (!isAdminAccount) {
+      setSpotifyConnected(false);
+      return;
+    }
     apiRequest<{ isConnected?: boolean; apiCooldown?: { active?: boolean } }>('/spotify/status', {
       silentOffline: true
     })
@@ -196,7 +206,7 @@ export const LikedSongs: React.FC<LikedSongsProps> = ({ onBack }) => {
         setSpotifyConnected(Boolean(st?.isConnected && !st?.apiCooldown?.active));
       })
       .catch(() => {});
-  }, []);
+  }, [isAdminAccount]);
 
   useEffect(() => {
     if (likedCount !== tracks.length) {

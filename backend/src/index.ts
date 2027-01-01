@@ -1591,7 +1591,10 @@ server.post('/api/stream/prepare', { preHandler: [(server as any).authenticate] 
   return await enqueuePrepareTracks(entries);
 });
 
-server.get('/api/stream/cache-stats', { preHandler: [(server as any).authenticate] }, async () => {
+server.get('/api/stream/cache-stats', { preHandler: [(server as any).authenticate] }, async (req: any, reply: any) => {
+  if (!isAdmin(req)) {
+    return reply.status(403).send({ error: 'Доступ разрешен только администратору' });
+  }
   return await getTranscodeCacheStats();
 });
 
@@ -2957,7 +2960,10 @@ server.post('/api/playlists/:id/resume', { preHandler: [(server as any).authenti
 });
 
 // ----------------- SPOTIFY OAUTH & ADVANCED IMPORT -----------------
-server.get('/api/spotify/status', { preHandler: [(server as any).authenticate] }, async (req: any) => {
+server.get('/api/spotify/status', { preHandler: [(server as any).authenticate] }, async (req: any, reply: any) => {
+  if (!isAdmin(req)) {
+    return reply.status(403).send({ error: 'Доступ разрешен только администратору' });
+  }
   const creds = getSpotifyCredentials();
   const userRow: any = db.prepare('SELECT spotify_access_token, spotify_display_name, spotify_user_id FROM users WHERE id = ?').get(req.user.id);
   const host = getSafeHost(req);
@@ -3029,6 +3035,9 @@ server.delete('/api/spotify/credentials', { preHandler: [(server as any).authent
 });
 
 server.get('/api/spotify/auth-url', { preHandler: [(server as any).authenticate] }, async (req: any, reply: any) => {
+  if (!isAdmin(req)) {
+    return reply.status(403).send({ error: 'Доступ разрешен только администратору' });
+  }
   const limitCheck = consumeRateLimit('sp_auth_url:' + req.user.id, 10, 60000);
   if (limitCheck.blocked) {
     return reply.status(429).send({ error: `Слишком много запросов. Подождите ${limitCheck.retryAfterSec || 60} сек.` });
@@ -3108,12 +3117,18 @@ server.get('/api/spotify/callback', async (req: any, reply: any) => {
   }
 });
 
-server.post('/api/spotify/disconnect', { preHandler: [(server as any).authenticate] }, async (req: any) => {
+server.post('/api/spotify/disconnect', { preHandler: [(server as any).authenticate] }, async (req: any, reply: any) => {
+  if (!isAdmin(req)) {
+    return reply.status(403).send({ error: 'Доступ разрешен только администратору' });
+  }
   disconnectSpotify(req.user.id);
   return { success: true };
 });
 
 server.post('/api/spotify/import-liked', { preHandler: [(server as any).authenticate] }, async (req: any, reply: any) => {
+  if (!isAdmin(req)) {
+    return reply.status(403).send({ error: 'Доступ разрешен только администратору' });
+  }
   const limitCheck = consumeRateLimit('sp_import_liked:' + req.user.id, 3, 60000);
   if (limitCheck.blocked) {
     return reply.status(429).send({ error: `Слишком много запросов на импорт любимых треков. Подождите ${limitCheck.retryAfterSec || 60} сек.` });
@@ -3248,6 +3263,9 @@ server.post('/api/spotify/import-liked', { preHandler: [(server as any).authenti
 const activeUserPlaylistsImports = new Set<number>();
 
 server.post('/api/spotify/import-user-playlists', { preHandler: [(server as any).authenticate] }, async (req: any, reply: any) => {
+  if (!isAdmin(req)) {
+    return reply.status(403).send({ error: 'Доступ разрешен только администратору' });
+  }
   const limitCheck = consumeRateLimit('sp_import_user_pl:' + req.user.id, 3, 60000);
   if (limitCheck.blocked) {
     return reply.status(429).send({ error: `Слишком много запросов на импорт плейлистов. Подождите ${limitCheck.retryAfterSec || 60} сек.` });
@@ -3761,7 +3779,10 @@ server.post('/api/tracks/play-instant', { preHandler: [(server as any).authentic
   };
 });
 
-server.get('/api/tracks/quality-stats', { preHandler: [(server as any).authenticate] }, async () => {
+server.get('/api/tracks/quality-stats', { preHandler: [(server as any).authenticate] }, async (req: any, reply: any) => {
+  if (!isAdmin(req)) {
+    return reply.status(403).send({ error: 'Доступ разрешен только администратору' });
+  }
   return getQualityAuditStats();
 });
 
@@ -3772,7 +3793,10 @@ server.post('/api/tracks/upgrade-quality', { preHandler: [(server as any).authen
   return await reDownloadAllTracksInHighQuality();
 });
 
-server.get('/api/tracks/upgrade-quality/status', { preHandler: [(server as any).authenticate] }, async () => {
+server.get('/api/tracks/upgrade-quality/status', { preHandler: [(server as any).authenticate] }, async (req: any, reply: any) => {
+  if (!isAdmin(req)) {
+    return reply.status(403).send({ error: 'Доступ разрешен только администратору' });
+  }
   return getUpgradeProgress();
 });
 
