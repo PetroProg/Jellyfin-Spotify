@@ -1481,7 +1481,31 @@ export function getTodayDateKey(timeZone?: string): string {
   return getLocalTimeParts(timeZone).dateKey;
 }
 
+export const MIN_LIBRARY_TRACKS_FOR_DAILY_MIX = 10;
+
+export function countUserLibraryTracks(userId: number): number {
+  const row = db.prepare(`
+    SELECT COUNT(*) as cnt FROM (
+      SELECT t.id FROM tracks t
+      JOIN playlist_tracks pt ON pt.track_id = t.id
+      JOIN playlists p ON p.id = pt.playlist_id
+        AND COALESCE(p.is_daily_mix, 0) = 0
+        AND p.deleted_at IS NULL
+      WHERE p.user_id = ?
+      UNION
+      SELECT lt.track_id FROM liked_tracks lt
+      JOIN tracks t ON t.id = lt.track_id
+      WHERE lt.user_id = ?
+    )
+  `).get(userId, userId) as { cnt?: number } | undefined;
+  return Number(row?.cnt || 0);
+}
+
 export async function getOrGenerateDailyMixes(userId: number, forceRefresh = false, timeZone?: string): Promise<any[]> {
+  if (countUserLibraryTracks(userId) < MIN_LIBRARY_TRACKS_FOR_DAILY_MIX) {
+    return [];
+  }
+
   if (generationInProgress.has(userId)) {
     return await generationInProgress.get(userId)!;
   }
@@ -1637,6 +1661,10 @@ function weightedSample<T>(items: T[], getWeight: (item: T) => number, count: nu
 // ----------------- CORE GENERATION ENGINE -----------------
 
 async function generateDailyMixesInternal(userId: number, today: string): Promise<any[]> {
+  if (countUserLibraryTracks(userId) < MIN_LIBRARY_TRACKS_FOR_DAILY_MIX) {
+    return [];
+  }
+
   const prefs = getDailyMixPreferences(userId);
   const { trackStats, artistStats } = loadUserListeningEngagement(userId);
 

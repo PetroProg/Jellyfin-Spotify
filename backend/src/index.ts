@@ -10,7 +10,7 @@ import crypto from 'crypto';
 import bcrypt from 'bcryptjs';
 import dotenv from 'dotenv';
 import { Agent, setGlobalDispatcher } from 'undici';
-import { db } from './db';
+import { db, touchUserActivity, clearUserActivityCache } from './db';
 import { checkAndNotifyUserLimit } from './notify';
 import { 
   fetchSpotifyPlaylist, 
@@ -63,7 +63,9 @@ import {
   getOrGenerateDailyMixes,
   saveDailyMixAsPlaylist,
   getDailyMixPreferences,
-  updateDailyMixPreferences
+  updateDailyMixPreferences,
+  MIN_LIBRARY_TRACKS_FOR_DAILY_MIX,
+  countUserLibraryTracks
 } from './dailyMix';
 import {
   getLastFmStatus,
@@ -346,6 +348,7 @@ server.decorate('authenticate', async (request: any, reply: any) => {
     if (!userId || !isUserValid(userId)) {
       return reply.status(401).send({ error: 'Пользователь не найден или сессия недействительна' });
     }
+    touchUserActivity(userId);
   } catch (err) {
     reply.status(401).send({ error: 'Требуется авторизация' });
   }
@@ -441,6 +444,7 @@ server.post('/api/auth/register', async (req: any, reply: any) => {
   `).run(cleanUser, passwordHash, cleanDisplayName, resolvedEmail);
 
   const userId = Number(info.lastInsertRowid);
+  touchUserActivity(userId, true);
   const countRow: any = db.prepare('SELECT COUNT(*) as cnt FROM users').get();
   const totalUsers = countRow?.cnt || 1;
 
@@ -493,6 +497,7 @@ server.post('/api/auth/login', async (req: any, reply: any) => {
   }
 
   resetRateLimit(userRateKey);
+  touchUserActivity(user.id, true);
 
   const token = server.jwt.sign({ id: user.id, username: user.username }, { expiresIn: '30d' });
   const settings = getUserSettings(user.id);
@@ -831,6 +836,7 @@ const handleAccountDelete = async (req: any, reply: any) => {
     }
   } catch (_) {}
 
+  clearUserActivityCache(req.user.id);
   db.prepare('DELETE FROM download_jobs WHERE user_id = ?').run(req.user.id);
   db.prepare('DELETE FROM users WHERE id = ?').run(req.user.id);
   return { success: true, message: 'Аккаунт успешно удален' };
@@ -1758,6 +1764,12 @@ server.post('/api/daily-mixes/refresh', { preHandler: [(server as any).authentic
   const limitCheck = consumeRateLimit('dm_refresh:' + req.user.id, 3, 60000);
   if (limitCheck.blocked) {
     return reply.status(429).send({ error: `Слишком много запросов на обновление миксов. Подождите ${limitCheck.retryAfterSec || 60} сек.` });
+  }
+  const libraryTrackCount = countUserLibraryTracks(req.user.id);
+  if (libraryTrackCount < MIN_LIBRARY_TRACKS_FOR_DAILY_MIX) {
+    return reply.status(400).send({
+      error: `Для создания миксов дня нужно минимум ${MIN_LIBRARY_TRACKS_FOR_DAILY_MIX} треков в плейлистах или любимых треках (сейчас ${libraryTrackCount}).`
+    });
   }
   try {
     const clientTz = validateClientTimezone(req.headers['x-timezone']);

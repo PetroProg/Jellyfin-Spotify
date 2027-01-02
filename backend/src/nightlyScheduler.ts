@@ -1,16 +1,27 @@
 import fs from 'fs';
 import { db } from './db';
-import { getOrGenerateDailyMixes, getTodayDateKey, getLocalTimeParts } from './dailyMix';
+import {
+  getOrGenerateDailyMixes,
+  getTodayDateKey,
+  getLocalTimeParts,
+  MIN_LIBRARY_TRACKS_FOR_DAILY_MIX,
+  countUserLibraryTracks,
+} from './dailyMix';
 import { isUserOnline, isUserPlayingMusic, isAnyUserPlayingMusic } from './sync';
 import { upgradeSingleTrackFile, getUpgradeProgress, isPathInsideMusicDir } from './downloader';
 import { purgeExpiredTrashedPlaylists } from './playlistTrash';
 import { enqueueWarmupTracks } from './transcoder';
+
+export const NIGHTLY_INACTIVITY_DAYS = 7;
+const NIGHTLY_INACTIVITY_MS = NIGHTLY_INACTIVITY_DAYS * 24 * 60 * 60 * 1000;
 
 let schedulerInterval: NodeJS.Timeout | null = null;
 let isJobRunning = false;
 let lastNightlyHealerDate: string | null = null;
 let warmedDailyMixDate: string | null = null;
 const warmedDailyMixTrackIds = new Set<number>();
+let loggedSkipDate: string | null = null;
+const loggedSkipKeys = new Set<string>();
 
 interface UserNightlyConfig {
   id: number;
@@ -19,11 +30,85 @@ interface UserNightlyConfig {
   timezone: string;
   nightly_mix_enabled: number;
   nightly_mix_hour: number;
+  last_active_at: string | null;
+  created_at: string | null;
+}
+
+function parseUtcSqliteMs(ts?: string | null): number {
+  if (!ts) return NaN;
+  const raw = String(ts).trim();
+  if (!raw) return NaN;
+  const iso = raw.includes('T')
+    ? (raw.endsWith('Z') ? raw : `${raw}Z`)
+    : `${raw.replace(' ', 'T')}Z`;
+  return Date.parse(iso);
+}
+
+function getUserActivityStatus(
+  userId: number,
+  lastActiveAt?: string | null,
+  createdAt?: string | null,
+  nowMs = Date.now()
+): { isInactive: boolean; lastActiveAt: string | null; inactiveDays: number | null } {
+  const online = isUserOnline(userId);
+  const playing = isUserPlayingMusic(userId);
+
+  const latestPlayRow = db.prepare(`
+    SELECT MAX(played_at) as last_played_at FROM listening_logs WHERE user_id = ?
+  `).get(userId) as { last_played_at?: string | null } | undefined;
+
+  const candidates: Array<{ raw: string; ms: number }> = [];
+  const pushCandidate = (raw?: string | null) => {
+    const ms = parseUtcSqliteMs(raw);
+    if (raw && Number.isFinite(ms)) {
+      candidates.push({ raw, ms });
+    }
+  };
+
+  pushCandidate(lastActiveAt);
+  pushCandidate(latestPlayRow?.last_played_at);
+  if (candidates.length === 0) {
+    pushCandidate(createdAt);
+  }
+
+  candidates.sort((a, b) => b.ms - a.ms);
+  const best = candidates[0] || null;
+
+  if (online || playing) {
+    return {
+      isInactive: false,
+      lastActiveAt: best?.raw || lastActiveAt || null,
+      inactiveDays: 0,
+    };
+  }
+
+  if (!best) {
+    return { isInactive: true, lastActiveAt: null, inactiveDays: null };
+  }
+
+  const elapsedMs = Math.max(0, nowMs - best.ms);
+  return {
+    isInactive: elapsedMs > NIGHTLY_INACTIVITY_MS,
+    lastActiveAt: best.raw,
+    inactiveDays: Math.floor(elapsedMs / (24 * 60 * 60 * 1000)),
+  };
+}
+
+function logNightlySkipOnce(dateKey: string, userId: number, reasonKey: string, message: string): void {
+  if (loggedSkipDate !== dateKey) {
+    loggedSkipDate = dateKey;
+    loggedSkipKeys.clear();
+  }
+  const key = `${userId}:${reasonKey}`;
+  if (loggedSkipKeys.has(key)) return;
+  loggedSkipKeys.add(key);
+  console.log(message);
 }
 
 /**
  * Checks all users and triggers nightly Daily Mix generation and downloads
- * when the user is offline during their local nighttime window (02:00 – 05:00 AM).
+ * when an active user (>= 10 library tracks, active within 7 days) is offline
+ * during their local nighttime window (02:00 – 05:00 AM).
  */
 export async function checkAndRunNightlyMixes(): Promise<void> {
   if (isJobRunning) return;
@@ -40,33 +125,55 @@ export async function checkAndRunNightlyMixes(): Promise<void> {
       SELECT id, username, display_name,
              COALESCE(timezone, 'Europe/Kyiv') as timezone,
              COALESCE(nightly_mix_enabled, 1) as nightly_mix_enabled,
-             COALESCE(nightly_mix_hour, 3) as nightly_mix_hour
+             COALESCE(nightly_mix_hour, 3) as nightly_mix_hour,
+             last_active_at,
+             created_at
       FROM users
     `).all() as UserNightlyConfig[];
+
+    const nowMs = Date.now();
 
     for (const user of users) {
       if (!user.nightly_mix_enabled) {
         continue;
       }
 
-      // Check if user has at least 2 tracks in library to form mixes
-      const userTrackCount = (db.prepare(`
-        SELECT COUNT(*) as cnt FROM (
-          SELECT t.id FROM tracks t
-          JOIN playlist_tracks pt ON pt.track_id = t.id
-          JOIN playlists p ON p.id = pt.playlist_id AND COALESCE(p.is_daily_mix, 0) = 0 AND p.deleted_at IS NULL
-          WHERE p.user_id = ?
-          UNION
-          SELECT lt.track_id FROM liked_tracks lt WHERE lt.user_id = ?
-        )
-      `).get(user.id, user.id) as any)?.cnt || 0;
+      const tz = user.timezone || 'Europe/Kyiv';
+      const { dateKey: localDateStr, hour: localHour, minute: localMinute } = getLocalTimeParts(tz);
 
-      if (userTrackCount < 2) {
+      // Respect user's preferred nightly_mix_hour (default 03:00 local time).
+      // Run within [targetHour, deadlineHour], postponing while user is online/listening until deadlineHour.
+      const targetHour = Math.max(0, Math.min(23, Number(user.nightly_mix_hour ?? 3)));
+      const deadlineHour = Math.min(23, Math.max(5, targetHour + 2));
+      const isNightTime = localHour >= targetHour && localHour <= deadlineHour;
+
+      if (!isNightTime) {
         continue;
       }
 
-      const tz = user.timezone || 'Europe/Kyiv';
-      const { dateKey: localDateStr, hour: localHour, minute: localMinute } = getLocalTimeParts(tz);
+      // Skip users with fewer than MIN_LIBRARY_TRACKS_FOR_DAILY_MIX (10) tracks in permanent playlists + likes
+      const userTrackCount = countUserLibraryTracks(user.id);
+      if (userTrackCount < MIN_LIBRARY_TRACKS_FOR_DAILY_MIX) {
+        logNightlySkipOnce(
+          localDateStr,
+          user.id,
+          'min_tracks',
+          `[Nightly Scheduler] Skipping user #${user.id}: only ${userTrackCount}/${MIN_LIBRARY_TRACKS_FOR_DAILY_MIX} tracks in playlists and liked songs.`
+        );
+        continue;
+      }
+
+      // Skip users who have been inactive for more than NIGHTLY_INACTIVITY_DAYS (7 days)
+      const activity = getUserActivityStatus(user.id, user.last_active_at, user.created_at, nowMs);
+      if (activity.isInactive) {
+        logNightlySkipOnce(
+          localDateStr,
+          user.id,
+          'inactive',
+          `[Nightly Scheduler] Skipping user #${user.id}: inactive for ${activity.inactiveDays ?? 'unknown'}d (limit: ${NIGHTLY_INACTIVITY_DAYS}d).`
+        );
+        continue;
+      }
 
       // Check if mixes for this user have already been generated for today's date
       const existingToday = db.prepare(`
@@ -79,16 +186,6 @@ export async function checkAndRunNightlyMixes(): Promise<void> {
         continue;
       }
 
-      // Respect user's preferred nightly_mix_hour (default 03:00 local time).
-      // Run within [targetHour, deadlineHour], postponing while user is online/listening until deadlineHour.
-      const targetHour = Math.max(0, Math.min(23, Number(user.nightly_mix_hour ?? 3)));
-      const deadlineHour = Math.min(23, Math.max(5, targetHour + 2));
-      const isNightTime = localHour >= targetHour && localHour <= deadlineHour;
-
-      if (!isNightTime) {
-        continue;
-      }
-
       // Check user offline status
       const online = isUserOnline(user.id);
       const playing = isUserPlayingMusic(user.id);
@@ -96,17 +193,17 @@ export async function checkAndRunNightlyMixes(): Promise<void> {
       // If user is currently online or listening to music, and we haven't reached the deadline hour,
       // postpone generation so we don't disrupt their active session or compete for bandwidth.
       if ((online || playing) && localHour < deadlineHour) {
-        console.log(`[Nightly Scheduler] User ${user.username} is currently online/listening at ${localHour}:${String(localMinute).padStart(2, '0')} (${tz}). Postponing mix generation until offline.`);
+        console.log(`[Nightly Scheduler] User #${user.id} is currently online/listening at ${localHour}:${String(localMinute).padStart(2, '0')} (${tz}). Postponing mix generation until offline.`);
         continue;
       }
 
-      console.log(`[Nightly Scheduler] Starting nightly generation for ${user.username} (ID: ${user.id}) at ${localHour}:${String(localMinute).padStart(2, '0')} (${tz}) for date ${localDateStr}...`);
+      console.log(`[Nightly Scheduler] Starting nightly generation for user #${user.id} at ${localHour}:${String(localMinute).padStart(2, '0')} (${tz}) for date ${localDateStr}...`);
 
       try {
         const mixes = await getOrGenerateDailyMixes(user.id, true, tz);
-        console.log(`[Nightly Scheduler] Successfully generated ${mixes.length} Daily Mixes for ${user.username} (${localDateStr}). Background downloads queued for morning readiness.`);
+        console.log(`[Nightly Scheduler] Successfully generated ${mixes.length} Daily Mixes for user #${user.id} (${localDateStr}). Background downloads queued for morning readiness.`);
       } catch (err: any) {
-        console.error(`[Nightly Scheduler Error for ${user.username}]:`, err.message || err);
+        console.error(`[Nightly Scheduler Error for user #${user.id}]:`, err.message || err);
       }
     }
 
@@ -190,6 +287,29 @@ export async function warmDailyMixTranscodeCache(maxTracksPerPass = 60): Promise
     warmedDailyMixTrackIds.clear();
   }
 
+  // Only warm Daily Mix tracks for active eligible users (>= 10 library tracks, active within 7 days)
+  const users = db.prepare(`
+    SELECT id,
+           COALESCE(nightly_mix_enabled, 1) as nightly_mix_enabled,
+           last_active_at,
+           created_at
+    FROM users
+  `).all() as Array<{ id: number; nightly_mix_enabled: number; last_active_at: string | null; created_at: string | null }>;
+
+  const nowMs = Date.now();
+  const eligibleUserIds: number[] = [];
+  for (const u of users) {
+    if (!u.nightly_mix_enabled) continue;
+    if (countUserLibraryTracks(u.id) < MIN_LIBRARY_TRACKS_FOR_DAILY_MIX) continue;
+    if (getUserActivityStatus(u.id, u.last_active_at, u.created_at, nowMs).isInactive) continue;
+    eligibleUserIds.push(u.id);
+  }
+
+  if (eligibleUserIds.length === 0) {
+    return 0;
+  }
+
+  const userPlaceholders = eligibleUserIds.map(() => '?').join(',');
   const rows = db.prepare(`
     SELECT t.id, t.file_path
     FROM tracks t
@@ -197,12 +317,13 @@ export async function warmDailyMixTranscodeCache(maxTracksPerPass = 60): Promise
     JOIN playlists p ON p.id = pt.playlist_id
     WHERE p.is_daily_mix = 1
       AND p.deleted_at IS NULL
+      AND p.user_id IN (${userPlaceholders})
       AND t.file_path IS NOT NULL
       AND t.file_path != ''
     GROUP BY t.id
     ORDER BY MAX(p.daily_mix_date) DESC, MIN(pt.position) ASC
     LIMIT ?
-  `).all(Math.max(10, maxTracksPerPass * 2)) as Array<{ id: number; file_path: string }>;
+  `).all(...eligibleUserIds, Math.max(10, maxTracksPerPass * 2)) as Array<{ id: number; file_path: string }>;
 
   const entries: Array<{
     trackId: number;
@@ -279,11 +400,17 @@ export function getNightlySchedulerStatus(userId: number) {
     SELECT id, username,
            COALESCE(timezone, 'Europe/Kyiv') as timezone,
            COALESCE(nightly_mix_enabled, 1) as nightly_mix_enabled,
-           COALESCE(nightly_mix_hour, 3) as nightly_mix_hour
+           COALESCE(nightly_mix_hour, 3) as nightly_mix_hour,
+           last_active_at,
+           created_at
     FROM users WHERE id = ?
   `).get(userId) as any;
 
   if (!user) return null;
+
+  const libraryTrackCount = countUserLibraryTracks(userId);
+  const hasEnoughTracks = libraryTrackCount >= MIN_LIBRARY_TRACKS_FOR_DAILY_MIX;
+  const activity = getUserActivityStatus(userId, user.last_active_at, user.created_at);
 
   const tz = user.timezone || 'Europe/Kyiv';
   let localDate = getTodayDateKey(tz);
@@ -330,6 +457,12 @@ export function getNightlySchedulerStatus(userId: number) {
     totalTracks,
     isOnline: online,
     isPlaying: playing,
+    libraryTrackCount,
+    minLibraryTracks: MIN_LIBRARY_TRACKS_FOR_DAILY_MIX,
+    hasEnoughTracks,
+    inactivityLimitDays: NIGHTLY_INACTIVITY_DAYS,
+    lastActiveAt: activity.lastActiveAt,
+    isInactive: activity.isInactive,
   };
 }
 

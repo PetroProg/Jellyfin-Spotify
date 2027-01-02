@@ -1,6 +1,6 @@
 import { WebSocketServer, WebSocket } from 'ws';
 import type { FastifyInstance } from 'fastify';
-import { db } from './db';
+import { db, touchUserActivity } from './db';
 
 export interface DeviceInfo {
   id: string;
@@ -257,6 +257,7 @@ export function setupWebSocketSync(server: FastifyInstance) {
 
         switch (data.type) {
           case 'REGISTER': {
+            touchUserActivity(userId);
             clearTimeout(regTimeout);
             const u = unregisteredClients.get(userId);
             if (u) {
@@ -344,6 +345,7 @@ export function setupWebSocketSync(server: FastifyInstance) {
           }
 
           case 'PLAYBACK_STATE': {
+            touchUserActivity(userId);
             const state = data.state || {};
             const isPlayingChanged = state.isPlaying !== undefined && state.isPlaying !== playback.isPlaying;
             const isShuffleChanged = state.shuffle !== undefined && state.shuffle !== playback.shuffle;
@@ -430,6 +432,7 @@ export function setupWebSocketSync(server: FastifyInstance) {
           }
 
           case 'REMOTE_COMMAND': {
+            touchUserActivity(userId);
             const { action, value } = data;
             if (typeof action !== 'string' || action.length > 50 || !/^[a-zA-Z0-9_-]+$/.test(action)) {
               return;
@@ -467,6 +470,7 @@ export function setupWebSocketSync(server: FastifyInstance) {
           }
 
           case 'TRANSFER_PLAYBACK': {
+            touchUserActivity(userId);
             const { targetDeviceId, state: clientState } = data;
             if (!targetDeviceId) return;
 

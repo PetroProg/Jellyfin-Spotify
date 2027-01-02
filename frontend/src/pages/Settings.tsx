@@ -95,6 +95,12 @@ interface DailyMixSchedule {
   totalTracks: number;
   isOnline: boolean;
   isPlaying: boolean;
+  libraryTrackCount?: number;
+  minLibraryTracks?: number;
+  hasEnoughTracks?: boolean;
+  inactivityLimitDays?: number;
+  lastActiveAt?: string | null;
+  isInactive?: boolean;
 }
 
 interface DailyMixPreferences {
@@ -1704,7 +1710,15 @@ export const Settings: React.FC<SettingsProps> = ({ onBack }) => {
                   <h2 className="font-bold text-base text-cat-text">
                     {t('Daily Mixes (Nightly Update)', 'Миксы дня (Ночное обновление)')}
                   </h2>
-                  {mixSchedule?.isDownloading ? (
+                  {mixSchedule?.hasEnoughTracks === false ? (
+                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-cat-surface0 text-cat-subtext0">
+                      <Clock className="w-3 h-3 text-cat-peach" />{' '}
+                      {t(
+                        `Need at least ${mixSchedule.minLibraryTracks ?? 10} tracks (${mixSchedule.libraryTrackCount ?? 0}/${mixSchedule.minLibraryTracks ?? 10})`,
+                        `Нужно минимум ${mixSchedule.minLibraryTracks ?? 10} треков (${mixSchedule.libraryTrackCount ?? 0}/${mixSchedule.minLibraryTracks ?? 10})`
+                      )}
+                    </span>
+                  ) : mixSchedule?.isDownloading ? (
                     <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-cat-blue/20 text-cat-blue border border-cat-blue/30">
                       <Loader2 className="w-3 h-3 animate-spin" /> {t('Downloading to server...', 'Качается на сервер...')}
                     </span>
@@ -1730,7 +1744,7 @@ export const Settings: React.FC<SettingsProps> = ({ onBack }) => {
             <button
               type="button"
               onClick={handleManualGenerateMixes}
-              disabled={manualGenerating || mixSchedule?.isDownloading}
+              disabled={manualGenerating || mixSchedule?.isDownloading || mixSchedule?.hasEnoughTracks === false}
               className="px-3.5 py-2 rounded-2xl bg-cat-surface0 hover:bg-cat-surface1 text-cat-text text-xs font-semibold flex items-center gap-2 border border-cat-surface1/60 active:scale-95 transition-all self-start sm:self-center disabled:opacity-40 cursor-pointer shrink-0"
               title={t('Generate fresh mixes now', 'Обновить миксы прямо сейчас')}
             >

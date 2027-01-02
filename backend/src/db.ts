@@ -30,6 +30,7 @@ db.exec(`
     display_name TEXT NOT NULL,
     email TEXT,
     jellyfin_user_id TEXT,
+    last_active_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP
   );
 
@@ -271,6 +272,9 @@ try {
   db.exec('ALTER TABLE users ADD COLUMN nightly_mix_hour INTEGER DEFAULT 3;');
 } catch (_) {}
 try {
+  db.exec('ALTER TABLE users ADD COLUMN last_active_at DATETIME DEFAULT NULL;');
+} catch (_) {}
+try {
   db.exec('ALTER TABLE playlists ADD COLUMN is_daily_mix INTEGER DEFAULT 0;');
 } catch (_) {}
 try {
@@ -294,6 +298,25 @@ try {
 try {
   db.exec('ALTER TABLE playlists ADD COLUMN deleted_at DATETIME DEFAULT NULL;');
 } catch (_) {}
+// Backfill last_active_at for legacy users who predate this column using their latest historical activity
+try {
+  db.exec(`
+    UPDATE users
+    SET last_active_at = COALESCE(
+      NULLIF(MAX(
+        COALESCE((SELECT MAX(l.played_at) FROM listening_logs l WHERE l.user_id = users.id), ''),
+        COALESCE((SELECT MAX(p.created_at) FROM playlists p WHERE p.user_id = users.id AND COALESCE(p.is_daily_mix, 0) = 0 AND p.deleted_at IS NULL), ''),
+        COALESCE((SELECT MAX(pt.added_at) FROM playlist_tracks pt JOIN playlists p ON p.id = pt.playlist_id WHERE p.user_id = users.id AND COALESCE(p.is_daily_mix, 0) = 0 AND p.deleted_at IS NULL), ''),
+        COALESCE((SELECT MAX(lt.created_at) FROM liked_tracks lt WHERE lt.user_id = users.id), ''),
+        COALESCE(users.created_at, '')
+      ), ''),
+      CURRENT_TIMESTAMP
+    )
+    WHERE last_active_at IS NULL;
+  `);
+} catch (e: any) {
+  console.warn('[DB last_active_at Backfill Warning]:', e.message);
+}
 try {
   db.exec(`
     CREATE TABLE IF NOT EXISTS user_settings (
@@ -428,6 +451,43 @@ try {
   `);
 } catch (e: any) {
   console.warn('[DB Index Migration Warning]:', e.message);
+}
+
+// Throttled user activity tracker (at most 1 DB write per user every 10 minutes unless forced)
+const USER_ACTIVITY_THROTTLE_MS = 10 * 60 * 1000;
+const MAX_ACTIVITY_CACHE_SIZE = 2000;
+const lastUserActivityWriteMs = new Map<number, number>();
+const updateUserLastActiveStmt = db.prepare('UPDATE users SET last_active_at = CURRENT_TIMESTAMP WHERE id = ?');
+
+export function touchUserActivity(userId: number, force = false): void {
+  if (!Number.isInteger(userId) || userId <= 0) return;
+  const now = Date.now();
+  const prev = lastUserActivityWriteMs.get(userId);
+  if (!force && prev !== undefined && now - prev < USER_ACTIVITY_THROTTLE_MS) {
+    return;
+  }
+  if (lastUserActivityWriteMs.size >= MAX_ACTIVITY_CACHE_SIZE && !lastUserActivityWriteMs.has(userId)) {
+    for (const [k, ts] of lastUserActivityWriteMs.entries()) {
+      if (now - ts >= USER_ACTIVITY_THROTTLE_MS) {
+        lastUserActivityWriteMs.delete(k);
+      }
+    }
+    if (lastUserActivityWriteMs.size >= MAX_ACTIVITY_CACHE_SIZE) {
+      const oldestKey = lastUserActivityWriteMs.keys().next().value;
+      if (oldestKey !== undefined) lastUserActivityWriteMs.delete(oldestKey);
+    }
+  }
+  lastUserActivityWriteMs.set(userId, now);
+  try {
+    updateUserLastActiveStmt.run(userId);
+  } catch (err: any) {
+    lastUserActivityWriteMs.delete(userId);
+    console.warn(`[DB] Failed to update last_active_at for user #${userId}:`, err?.message || err);
+  }
+}
+
+export function clearUserActivityCache(userId: number): void {
+  lastUserActivityWriteMs.delete(userId);
 }
 
 
